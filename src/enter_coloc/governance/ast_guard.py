@@ -1,19 +1,18 @@
-"""AST Invariant Linter for enter-coloc (⊥_MISS != 0.0, BAR_INCREMENT = 0, ZERO_SIMULATION_LOCK).
+"""AST Invariant Linter for enter-coloc v2.0.0 (EC001-EC012).
 
-Statically inspects Python source files to prevent:
-  1. Silent zero-filling of missing values:
-     - .fillna(0 / 0.0)
-     - np.nan_to_num(...)
-     - .get(..., 0 / 0.0) on non-counter dicts
-     - getattr(..., 0 / 0.0)
-     - defaultdict(int) / defaultdict(float)
-     - .where(cond, 0) / .mask(cond, 0) / np.ma.filled(..., 0)
-  2. Mutation or reassignment of BAR_INCREMENT (direct, tuple-unpacking,
-     globals()/vars(), or setattr).
-  3. Zero-Simulation Lock (v1.2.0): importing parametric AR(1) / simulated LD
-     generators from ``enter_coloc.benchmarks.simulators`` inside production
-     pipeline/stage modules (allowed only in ``benchmarks/``, ``tests/``, or
-     explicitly annotated demo lines).
+Statically inspects Python source files to enforce epistemic and statistical invariants:
+  - EC001 (MISS_ZERO_COERCION): np.nan_to_num silently coerces NaN to 0.0
+  - EC002 (MISS_ZERO_COERCION): .fillna(0 / 0.0) silently coerces missing to 0.0
+  - EC003 (MISS_ZERO_COERCION): .where(cond, 0) / .mask(cond, 0) / np.ma.filled(..., 0)
+  - EC004 (MISS_ZERO_COERCION): getattr(..., 0) / defaultdict(int/float)
+  - EC005 (MISS_ZERO_COERCION): Silent Lifted `.unwrap() if ... else 0.0` coercion
+  - EC006 (FABRICATED_NULL_POSTERIOR): Fabricated `return 1.0, 0.0, 0.0, 0.0, 0.0` H0 fallback
+  - EC007 (BAR_INCREMENT_LOCK): Reassignment or mutation of BAR_INCREMENT
+  - EC008 (ZERO_SIMULATION_LOCK): Importing or calling make_ar1_ld / benchmarks.simulators in production
+  - EC009 (SYNTHETIC_IDENTITY_LD): Silent np.eye(...) fallback for LD in production stages
+  - EC010 (UNSCOPED_R_SIMULATION): Unmarked synthetic simulation calls in production CLI
+  - EC011 (HARDCODED_SUBTRACTION_FALLBACK): Legacy `-10.0` log-subtraction sentinel
+  - EC012 (SILENT_PASS_DEFAULT): Defaulting `window_sensitivity_pass = True` without evaluation
 """
 
 from __future__ import annotations
@@ -32,14 +31,21 @@ class LintViolation:
     line: int
     rule: str
     message: str
+    code: str = "EC000"
 
     def format(self) -> str:
-        return f"{self.file_path}:{self.line}: [{self.rule}] {self.message}"
+        return f"{self.file_path}:{self.line}: [{self.code}/{self.rule}] {self.message}"
 
 
 def _is_zero_literal(node: ast.AST) -> bool:
     if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
         return float(node.value) == 0.0
+    return False
+
+
+def _is_one_literal(node: ast.AST) -> bool:
+    if isinstance(node, ast.Constant) and isinstance(node.value, (int, float)) and not isinstance(node.value, bool):
+        return float(node.value) == 1.0
     return False
 
 
@@ -70,8 +76,15 @@ def _is_simulation_allowed_path(file_path: str) -> bool:
     )
 
 
+def _contains_unwrap_call(node: ast.AST) -> bool:
+    for child in ast.walk(node):
+        if isinstance(child, ast.Call) and isinstance(child.func, ast.Attribute) and child.func.attr == "unwrap":
+            return True
+    return False
+
+
 def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViolation]:
-    """Lint a single Python source string for Enter-Coloc AST invariants."""
+    """Lint a single Python source string for Enter-Coloc AST invariants (EC001-EC012)."""
     tree = ast.parse(source, filename=file_path)
     lines = source.splitlines()
     violations: list[LintViolation] = []
@@ -83,40 +96,68 @@ def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViola
         if _line_is_allowed(lines, lineno):
             continue
 
-        # Rule 1: Silent zero-filling calls
+        # EC001-EC004 & EC007-EC008: Call checks
         if isinstance(node, ast.Call):
             func = node.func
             attr_name = func.attr if isinstance(func, ast.Attribute) else (func.id if isinstance(func, ast.Name) else "")
 
             if attr_name == "nan_to_num":
                 violations.append(
-                    LintViolation(file_path, lineno, "MISS_ZERO_COERCION", "np.nan_to_num silently coerces NaN to 0.0; use Lifted.missing.")
+                    LintViolation(
+                        file_path, lineno, "MISS_ZERO_COERCION",
+                        "np.nan_to_num silently coerces NaN to 0.0; use Lifted.missing.",
+                        code="EC001",
+                    )
                 )
             elif attr_name == "fillna" and node.args and _is_zero_literal(node.args[0]):
                 violations.append(
-                    LintViolation(file_path, lineno, "MISS_ZERO_COERCION", ".fillna(0) violates ⊥_MISS != 0.0.")
+                    LintViolation(
+                        file_path, lineno, "MISS_ZERO_COERCION",
+                        ".fillna(0) violates ⊥_MISS != 0.0.",
+                        code="EC002",
+                    )
                 )
             elif attr_name in ("where", "mask") and len(node.args) >= 2 and _is_zero_literal(node.args[-1]):
                 if len(node.args) == 2 or (len(node.args) >= 3 and _is_zero_literal(node.args[2])):
                     violations.append(
-                        LintViolation(file_path, lineno, "MISS_ZERO_COERCION", f".{attr_name}(..., 0) risks silent 0.0 missingness coercion.")
+                        LintViolation(
+                            file_path, lineno, "MISS_ZERO_COERCION",
+                            f".{attr_name}(..., 0) risks silent 0.0 missingness coercion.",
+                            code="EC003",
+                        )
                     )
             elif attr_name == "filled" and len(node.args) >= 2 and _is_zero_literal(node.args[1]):
                 violations.append(
-                    LintViolation(file_path, lineno, "MISS_ZERO_COERCION", "np.ma.filled(..., 0) violates ⊥_MISS != 0.0.")
+                    LintViolation(
+                        file_path, lineno, "MISS_ZERO_COERCION",
+                        "np.ma.filled(..., 0) violates ⊥_MISS != 0.0.",
+                        code="EC003",
+                    )
                 )
             elif attr_name == "getattr" and len(node.args) >= 3 and _is_zero_literal(node.args[2]):
                 violations.append(
-                    LintViolation(file_path, lineno, "MISS_ZERO_COERCION", "getattr(..., 0) risks silent 0.0 missingness coercion.")
+                    LintViolation(
+                        file_path, lineno, "MISS_ZERO_COERCION",
+                        "getattr(..., 0) risks silent 0.0 missingness coercion.",
+                        code="EC004",
+                    )
                 )
             elif attr_name == "defaultdict" and node.args and isinstance(node.args[0], ast.Name) and node.args[0].id in ("int", "float"):
                 violations.append(
-                    LintViolation(file_path, lineno, "MISS_ZERO_COERCION", "defaultdict(int/float) yields silent 0.0 on missing keys.")
+                    LintViolation(
+                        file_path, lineno, "MISS_ZERO_COERCION",
+                        "defaultdict(int/float) yields silent 0.0 on missing keys.",
+                        code="EC004",
+                    )
                 )
             elif attr_name == "setattr" and len(node.args) >= 2:
                 if isinstance(node.args[1], ast.Constant) and node.args[1].value == "BAR_INCREMENT":
                     violations.append(
-                        LintViolation(file_path, lineno, "BAR_INCREMENT_LOCK", "Dynamic mutation of BAR_INCREMENT via setattr is forbidden.")
+                        LintViolation(
+                            file_path, lineno, "BAR_INCREMENT_LOCK",
+                            "Dynamic mutation of BAR_INCREMENT via setattr is forbidden.",
+                            code="EC007",
+                        )
                     )
             elif not sim_allowed and attr_name == "make_ar1_ld":
                 violations.append(
@@ -125,10 +166,38 @@ def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViola
                         lineno,
                         "ZERO_SIMULATION_LOCK",
                         "Parametric AR(1) LD generator make_ar1_ld is quarantined to benchmarks/simulators.py.",
+                        code="EC008",
                     )
                 )
 
-        # Rule 2: Assignment / mutation of BAR_INCREMENT outside types/evidence.py
+        # EC005: Silent `.unwrap() if ... else 0.0` missingness coercion
+        if isinstance(node, ast.IfExp):
+            if _contains_unwrap_call(node.body) and _is_zero_literal(node.orelse):
+                violations.append(
+                    LintViolation(
+                        file_path,
+                        lineno,
+                        "MISS_ZERO_COERCION",
+                        "Silent Lifted `.unwrap() if ... else 0.0` coercion violates ⊥_MISS != 0.0; propagate Lifted or GateDecision.",
+                        code="EC005",
+                    )
+                )
+
+        # EC006: Fabricated H0 = 1.0 null posterior tuple `return 1.0, 0.0, 0.0, 0.0, 0.0`
+        if isinstance(node, ast.Return) and isinstance(node.value, ast.Tuple) and len(node.value.elts) == 5:
+            elts = node.value.elts
+            if _is_one_literal(elts[0]) and all(_is_zero_literal(e) for e in elts[1:]):
+                violations.append(
+                    LintViolation(
+                        file_path,
+                        lineno,
+                        "FABRICATED_NULL_POSTERIOR",
+                        "Returning fabricated (1.0, 0.0, 0.0, 0.0, 0.0) on invalid/empty input violates ⊥_MISS != H0; return Lifted.missing.",
+                        code="EC006",
+                    )
+                )
+
+        # EC007: Assignment / mutation of BAR_INCREMENT outside types/evidence.py
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
             targets: list[ast.AST] = []
             if isinstance(node, ast.Assign):
@@ -141,19 +210,31 @@ def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViola
                 if "BAR_INCREMENT" in names:
                     if not is_evidence_def:
                         violations.append(
-                            LintViolation(file_path, lineno, "BAR_INCREMENT_LOCK", "BAR_INCREMENT cannot be reassigned outside types/evidence.py.")
+                            LintViolation(
+                                file_path, lineno, "BAR_INCREMENT_LOCK",
+                                "BAR_INCREMENT cannot be reassigned outside types/evidence.py.",
+                                code="EC007",
+                            )
                         )
                     elif isinstance(node, (ast.Assign, ast.AnnAssign)) and node.value is not None and not _is_zero_literal(node.value):
                         violations.append(
-                            LintViolation(file_path, lineno, "BAR_INCREMENT_LOCK", "BAR_INCREMENT must be strictly 0.")
+                            LintViolation(
+                                file_path, lineno, "BAR_INCREMENT_LOCK",
+                                "BAR_INCREMENT must be strictly 0.",
+                                code="EC007",
+                            )
                         )
                 if isinstance(tgt, ast.Subscript):
                     if isinstance(tgt.slice, ast.Constant) and tgt.slice.value == "BAR_INCREMENT":
                         violations.append(
-                            LintViolation(file_path, lineno, "BAR_INCREMENT_LOCK", "Subscript mutation of BAR_INCREMENT is forbidden.")
+                            LintViolation(
+                                file_path, lineno, "BAR_INCREMENT_LOCK",
+                                "Subscript mutation of BAR_INCREMENT is forbidden.",
+                                code="EC007",
+                            )
                         )
 
-        # Rule 3: Zero-Simulation Lock on simulator imports in production modules
+        # EC008: Zero-Simulation Lock on simulator imports in production modules
         if not sim_allowed and isinstance(node, ast.ImportFrom):
             mod = node.module or ""
             if "benchmarks.simulators" in mod:
@@ -163,6 +244,7 @@ def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViola
                         lineno,
                         "ZERO_SIMULATION_LOCK",
                         f"Production module cannot import from '{mod}'; simulators are quarantined to benchmarks/.",
+                        code="EC008",
                     )
                 )
 

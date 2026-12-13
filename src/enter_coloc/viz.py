@@ -27,12 +27,13 @@ def render_locuscompare_html(
     P = zg.size
     ids = list(snp_ids) if snp_ids is not None else [f"rs{i}" for i in range(P)]
 
-    lead = (
-        report.stage2.global_lattice.lead_snp_index.unwrap()
-        if report.stage2.global_lattice.lead_snp_index.is_observed
-        else 0
-    )
-    r2_lead = np.clip(R[lead] ** 2, 0.0, 1.0)
+    lead_lifted = report.stage2.global_lattice.lead_snp_index
+    if lead_lifted.is_observed:
+        lead = int(lead_lifted.unwrap())
+        r2_lead = np.clip(R[lead] ** 2, 0.0, 1.0)
+    else:
+        lead = int(np.nanargmax(np.abs(zg))) if np.any(np.isfinite(zg)) else 0
+        r2_lead = np.clip(R[lead] ** 2, 0.0, 1.0)
 
     def neglog10p(z_arr: np.ndarray) -> np.ndarray:
         out = np.full(z_arr.size, np.nan, dtype=np.float64)

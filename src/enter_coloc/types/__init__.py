@@ -1,33 +1,68 @@
-"""Core audited types for enter-coloc."""
+"""Core audited types for enter-coloc (v2.0.0)."""
 
+from enter_coloc.types.dependence import DependenceStatus, TraitDependence
 from enter_coloc.types.evidence import (
     BAR_INCREMENT,
+    AnalysisQuality,
+    ClinicalEvidence,
+    ColocConfiguration,
+    DecisionState,
+    EffectorInterpretation,
+    EffectorStatus,
+    EffectorVerdict,
     EvidenceTier,
+    GateDecision,
+    GeneticEvidence,
+    MultiAxisEvidence,
     PolarityCone,
+    RegionalVerdict,
+    are_evidence_incomparable,
     assert_bar_increment_zero,
+    is_evidence_leq,
 )
 from enter_coloc.types.lifted import (
     Lifted,
     MissingReason,
     MissingValueError,
+    ObservationState,
     ScaledQuantity,
     ScaleMismatchError,
     ScaleTag,
     Witness,
 )
+from enter_coloc.types.locus import HarmonizedLocus, InputProvenance, VariantKey
 from enter_coloc.types.rng import make_rng
 
 __all__ = [
+    "AnalysisQuality",
     "BAR_INCREMENT",
+    "ClinicalEvidence",
+    "ColocConfiguration",
+    "DecisionState",
+    "DependenceStatus",
+    "EffectorInterpretation",
+    "EffectorStatus",
+    "EffectorVerdict",
     "EvidenceTier",
+    "GateDecision",
+    "GeneticEvidence",
+    "HarmonizedLocus",
+    "InputProvenance",
     "Lifted",
     "MissingReason",
     "MissingValueError",
+    "MultiAxisEvidence",
+    "ObservationState",
     "PolarityCone",
+    "RegionalVerdict",
     "ScaleMismatchError",
     "ScaleTag",
     "ScaledQuantity",
+    "TraitDependence",
+    "VariantKey",
     "Witness",
+    "are_evidence_incomparable",
     "assert_bar_increment_zero",
+    "is_evidence_leq",
     "make_rng",
 ]

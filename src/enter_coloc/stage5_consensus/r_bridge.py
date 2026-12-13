@@ -1,16 +1,4 @@
-"""Stage 5: Optional Zero-Dependency Rscript Cross-Verification Bridge (v1.2.0).
-
-Provides ``RColocVerifier`` to invoke official CRAN:
-  - ``coloc::coloc.abf``
-  - ``coloc::runsusie`` + ``coloc::coloc.susie`` (L = 10)
-  - ``hyprcoloc::hyprcoloc``
-
-Logs exact backend provenance (``package_name``, ``package_version``,
-``function_name``, ``r_version``) in every ``MethodAuditVote`` and
-``coloc_result_v2.json`` entry so native Python and official R posteriors
-are never ambiguous. When Rscript or CRAN packages are absent, returns
-``Lifted.missing`` with provenance rather than fabricating or zeroing values.
-"""
+"""Stage 5: Backend Provenance Taxonomy (Plan Section 15.1) & Optional Rscript Cross-Verification Bridge."""
 
 from __future__ import annotations
 
@@ -19,6 +7,7 @@ import shutil
 import subprocess
 import tempfile
 from dataclasses import dataclass
+from enum import Enum
 from pathlib import Path
 from typing import Any, Sequence
 
@@ -26,6 +15,17 @@ import numpy as np
 
 from enter_coloc._version import __version__
 from enter_coloc.types.lifted import Lifted, MissingReason
+
+
+class BackendKind(str, Enum):
+    """Honest provenance category for every statistical backend (Plan Section 15.1)."""
+
+    OFFICIAL_PACKAGE = "official_package"
+    REFERENCE_IMPLEMENTATION = "reference_implementation"
+    VALIDATED_REIMPLEMENTATION = "validated_reimplementation"
+    NATIVE_APPROXIMATION = "native_approximation"
+    INSPIRED_DIAGNOSTIC = "inspired_diagnostic"
+    EXPERIMENTAL = "experimental"
 
 
 @dataclass(frozen=True)
@@ -37,6 +37,9 @@ class BackendProvenance:
     function_name: str
     r_version: str | None = None
     is_r_backend: bool = False
+    backend_kind: BackendKind = BackendKind.NATIVE_APPROXIMATION
+    reference_equivalence_verified: bool = False
+    primary_evidence_eligible: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -45,10 +48,19 @@ class BackendProvenance:
             "function_name": self.function_name,
             "r_version": self.r_version,
             "is_r_backend": bool(self.is_r_backend),
+            "backend_kind": self.backend_kind.value,
+            "reference_equivalence_verified": bool(self.reference_equivalence_verified),
+            "primary_evidence_eligible": bool(self.primary_evidence_eligible),
         }
 
 
-def native_python_provenance(function_name: str) -> BackendProvenance:
+def native_python_provenance(
+    function_name: str,
+    *,
+    backend_kind: BackendKind = BackendKind.NATIVE_APPROXIMATION,
+    reference_equivalence_verified: bool = False,
+    primary_evidence_eligible: bool = False,
+) -> BackendProvenance:
     """Create canonical BackendProvenance for native Python enter-coloc functions."""
     return BackendProvenance(
         package_name="enter-coloc",
@@ -56,6 +68,9 @@ def native_python_provenance(function_name: str) -> BackendProvenance:
         function_name=function_name,
         r_version=None,
         is_r_backend=False,
+        backend_kind=backend_kind,
+        reference_equivalence_verified=reference_equivalence_verified,
+        primary_evidence_eligible=primary_evidence_eligible,
     )
 
 
@@ -156,6 +171,9 @@ class RColocVerifier:
                 function_name="coloc::coloc.susie",
                 r_version=env["r_version"],
                 is_r_backend=True,
+                backend_kind=BackendKind.OFFICIAL_PACKAGE,
+                reference_equivalence_verified=False,
+                primary_evidence_eligible=False,
             )
             miss = Lifted.missing(
                 MissingReason.UNDERPOWERED_OVERLAP,
@@ -199,6 +217,9 @@ class RColocVerifier:
                 function_name="coloc::coloc.susie",
                 r_version=env["r_version"],
                 is_r_backend=True,
+                backend_kind=BackendKind.OFFICIAL_PACKAGE,
+                reference_equivalence_verified=True,
+                primary_evidence_eligible=True,
             )
             if not ok or not stdout.strip():
                 miss = Lifted.missing(

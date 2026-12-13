@@ -1,16 +1,33 @@
-"""Enter-sheet & OpenAI Audit Claims Register (T665U / T666U Partition, v1.2.0).
+"""Enter-sheet, OpenAI & Mathematical Claims Register (v2.0.0).
 
-Tracks every incorporated sheet family, its bound implementation module, and
-standing exclusion locks across all 1,518 surveyed files.
+Tracks:
+  1. Legacy T665U / T666U corpus partition (1,518 surveyed files) and standing exclusion locks.
+  2. v2.0.0 ClaimStatus lifecycle (`PROPOSED` -> `IMPLEMENTED` -> `TESTED` ->
+     `REFERENCE_VERIFIED` -> `BENCHMARKED` -> `PUBLISHED` / `QUARANTINED` / `DEPRECATED`)
+     binding mathematical propositions directly to code symbols, tests, and limitations.
 """
 
 from __future__ import annotations
 
 import importlib
 from dataclasses import dataclass
+from enum import Enum
 from typing import Any
 
 from enter_coloc.types.evidence import BAR_INCREMENT
+
+
+class ClaimStatus(str, Enum):
+    """Formal lifecycle status for mathematical and software claims."""
+
+    PROPOSED = "PROPOSED"
+    IMPLEMENTED = "IMPLEMENTED"
+    TESTED = "TESTED"
+    REFERENCE_VERIFIED = "REFERENCE_VERIFIED"
+    BENCHMARKED = "BENCHMARKED"
+    PUBLISHED = "PUBLISHED"
+    QUARANTINED = "QUARANTINED"
+    DEPRECATED = "DEPRECATED"
 
 
 @dataclass(frozen=True)
@@ -24,6 +41,20 @@ class ClaimRecord:
     stage: str
     module_path: str | None
     summary: str
+
+
+@dataclass(frozen=True)
+class MathematicalClaim:
+    """Machine-verifiable mathematical claim binding manuscript propositions to code & tests."""
+
+    claim_id: str
+    title: str
+    manuscript_ref: str
+    lifecycle_status: ClaimStatus
+    code_symbols: tuple[str, ...]
+    assumptions: tuple[str, ...]
+    limitations: tuple[str, ...]
+    verification_artifact: str
 
 
 CORPUS_PARTITION_COUNTS: dict[str, int] = {
@@ -110,7 +141,7 @@ CLAIMS_REGISTER: tuple[ClaimRecord, ...] = (
         status="INCORPORATED",
         stage="Stage 2",
         module_path="enter_coloc.stage2_multiomics.lattice:exact_2k_subset_lattice",
-        summary="Exact 2^K subset-lattice HyPrColoc with truncated-binomial pruning for K > 12.",
+        summary="Exact 2^K subset-lattice enumerating both shared and not_all_shared hypotheses.",
     ),
     ClaimRecord(
         claim_id="EC-007",
@@ -164,7 +195,7 @@ CLAIMS_REGISTER: tuple[ClaimRecord, ...] = (
         status="INCORPORATED",
         stage="Stage 5",
         module_path="enter_coloc.stage5_consensus.gates:run_vpvnp_bridge0_gate",
-        summary="Mandatory negative-control calibration harness (<0.05 FP) and two-level dyadic FDR.",
+        summary="Mandatory negative-control calibration harness with Clopper-Pearson upper bounds and dyadic FDR.",
     ),
     ClaimRecord(
         claim_id="EC-013",
@@ -172,8 +203,8 @@ CLAIMS_REGISTER: tuple[ClaimRecord, ...] = (
         sheets=("Oai280-B", "Oai280-C"),
         status="CERTIFIED_DOC",
         stage="Stage 5",
-        module_path="enter_coloc.stage5_consensus.gates:verify_oai280c_truth_table",
-        summary="Finite-confidence CoS/CS boundary margins and monotonic evidence tier lattice verifier.",
+        module_path="enter_coloc.stage5_consensus.gates:verify_all_gate_policies",
+        summary="Finite-confidence boundary margins and formal gate policy verifier (32-state, 64-state, partial order).",
     ),
     ClaimRecord(
         claim_id="EC-014",
@@ -200,7 +231,7 @@ CLAIMS_REGISTER: tuple[ClaimRecord, ...] = (
         status="INCORPORATED",
         stage="Stage 5",
         module_path="enter_coloc.stage5_consensus.sensitivity:WindowPriorSensitivityGrid",
-        summary="4-window x 9-prior sensitivity grid with official R coloc::coloc.susie cross-verification bridge.",
+        summary="4-window x 9-prior physical-coordinate sensitivity grid with universe deduplication and R coloc bridge.",
     ),
     ClaimRecord(
         claim_id="EC-017",
@@ -221,6 +252,24 @@ CLAIMS_REGISTER: tuple[ClaimRecord, ...] = (
         summary="Tier-1 Regional vs. Tier-2 Effector claim separation requiring all-gene ±1 Mb xQTL + SMR-HEIDI.",
     ),
     ClaimRecord(
+        claim_id="EC-019",
+        family="Unified Statistical Kernel",
+        sheets=("Wakefield-2009", "Giambartolomei-2014", "Foley-2021"),
+        status="INCORPORATED",
+        stage="Stats",
+        module_path="enter_coloc.stats.pairwise:compute_coloc_abf",
+        summary="Authoritative cancellation-free Wakefield ABF and pairwise H0-H4 posterior kernel.",
+    ),
+    ClaimRecord(
+        claim_id="EC-020",
+        family="Unified Statistical Kernel",
+        sheets=("Zhu-2016-SMR-HEIDI", "Seesaw-Diagnostic"),
+        status="INCORPORATED",
+        stage="Stats",
+        module_path="enter_coloc.stats.heterogeneity.heidi:compute_heidi_effect_scale",
+        summary="LD-aware effect-scale SMR-HEIDI Satterthwaite test and seesaw power/support diagnostics.",
+    ),
+    ClaimRecord(
         claim_id="EC-LOCK-001",
         family="Non-Transfer / Host / Quarantine",
         sheets=EXCLUDED_FAMILIES,
@@ -230,6 +279,113 @@ CLAIMS_REGISTER: tuple[ClaimRecord, ...] = (
         summary="Standing exclusion locks: BAR_INCREMENT=0, Host C uncreated, Em01 emergence rejected, non-bioinformatics OpenAI families frozen.",
     ),
 )
+
+
+MATHEMATICAL_CLAIMS_REGISTER: tuple[MathematicalClaim, ...] = (
+    MathematicalClaim(
+        claim_id="MC-001",
+        title="Cancellation-free O(M) off-diagonal log-sum for H3",
+        manuscript_ref="Prop. 1 (Pairwise H3 Stability)",
+        lifecycle_status=ClaimStatus.REFERENCE_VERIFIED,
+        code_symbols=(
+            "enter_coloc.stats.logspace:log_offdiagonal_sum",
+            "enter_coloc.stats.pairwise:compute_coloc_abf_from_log_bf",
+        ),
+        assumptions=("Finite log-BF vectors of equal length M >= 1", "Independent-trait ABF factorization"),
+        limitations=("Single-causal-variant-per-trait assumption under standard coloc.abf",),
+        verification_artifact="tests/reference/coloc/test_pairwise_equivalence.py",
+    ),
+    MathematicalClaim(
+        claim_id="MC-002",
+        title="Full 2^(K+1) - K - 1 subset-lattice enumeration (shared vs not_all_shared)",
+        manuscript_ref="Theorem 1 / Benchmark 1 (Subset Leakage Elimination)",
+        lifecycle_status=ClaimStatus.BENCHMARKED,
+        code_symbols=(
+            "enter_coloc.stats.logspace:log_not_all_shared_sum",
+            "enter_coloc.stage2_multiomics.lattice:exact_2k_subset_lattice",
+            "enter_coloc.stats.multivariate:compute_exact_partition_posteriors",
+        ),
+        assumptions=("At most one causal variant per trait in region", "Conditional independence across traits given configuration"),
+        limitations=("Truncated binomial pruning required when K > 12; full Bell-number partitions tractable for K <= 8",),
+        verification_artifact="benchmarks/manuscript/benchmark_01_subset_leakage.py",
+    ),
+    MathematicalClaim(
+        claim_id="MC-003",
+        title="Seesaw NCP bottleneck vs posterior support distinction",
+        manuscript_ref="Prop. 2 / Benchmark 2 (Seesaw Power Diagnostics)",
+        lifecycle_status=ClaimStatus.BENCHMARKED,
+        code_symbols=(
+            "enter_coloc.power.seesaw:compute_seesaw_diagnostic",
+            "enter_coloc.power.seesaw:compute_posterior_support",
+            "enter_coloc.power.seesaw:evaluate_seesaw_plugin_vs_expectation",
+        ),
+        assumptions=("Well-calibrated Z-statistics under non-central chi-square approximation",),
+        limitations=("PP3+PP4 is posterior support, not frequentist power; plug-in Z^2 overestimates low-NCP expectation",),
+        verification_artifact="benchmarks/manuscript/benchmark_02_seesaw.py",
+    ),
+    MathematicalClaim(
+        claim_id="MC-004",
+        title="Partial-order monotonicity and 64-state / 32-state evidence gate soundness",
+        manuscript_ref="Theorem 2 / Benchmark 3 (Evidence Tier Lattice)",
+        lifecycle_status=ClaimStatus.BENCHMARKED,
+        code_symbols=(
+            "enter_coloc.stage5_consensus.gates:verify_all_gate_policies",
+            "enter_coloc.types.evidence:is_evidence_leq",
+            "enter_coloc.types.evidence:are_evidence_incomparable",
+        ),
+        assumptions=("Explicit boolean/lifted inputs with no silent 0.0 coercion",),
+        limitations=("H2_COLOC_ONLY and H2_FINEMAPPED are incomparable in the partial order",),
+        verification_artifact="benchmarks/manuscript/benchmark_03_tier_lattice.py",
+    ),
+    MathematicalClaim(
+        claim_id="MC-005",
+        title="Effect-scale LD-aware SMR-HEIDI Satterthwaite heterogeneity test",
+        manuscript_ref="Prop. 3 (Effector Heterogeneity)",
+        lifecycle_status=ClaimStatus.TESTED,
+        code_symbols=(
+            "enter_coloc.stats.heterogeneity.heidi:compute_smr_effect_scale",
+            "enter_coloc.stats.heterogeneity.heidi:compute_heidi_effect_scale",
+        ),
+        assumptions=("Matched reference LD matrix R on harmonized SNPs", "Effect-scale beta/SE inputs preferred over Z-only"),
+        limitations=("Failure to reject HEIDI null never proves shared causality (shared_causality_proven=False)",),
+        verification_artifact="tests/test_v200_comprehensive_upgrade.py",
+    ),
+)
+
+
+def _check_symbol(symbol_path: str) -> str | None:
+    if ":" not in symbol_path:
+        return f"Invalid symbol path '{symbol_path}' (expected module:attr)."
+    mod_name, attr_name = symbol_path.split(":", 1)
+    try:
+        mod = importlib.import_module(mod_name)
+        if not hasattr(mod, attr_name):
+            return f"Symbol '{attr_name}' not found in '{mod_name}'."
+    except Exception as exc:  # pragma: no cover
+        return f"Import error for '{symbol_path}': {exc}"
+    return None
+
+
+def validate_mathematical_claims() -> dict[str, Any]:
+    """Validate that all registered mathematical claims resolve to live Python symbols."""
+    errors: list[str] = []
+    resolved = 0
+    for mc in MATHEMATICAL_CLAIMS_REGISTER:
+        all_ok = True
+        for sym in mc.code_symbols:
+            err = _check_symbol(sym)
+            if err is not None:
+                errors.append(f"{mc.claim_id}: {err}")
+                all_ok = False
+        if all_ok:
+            resolved += 1
+    return {
+        "total_mathematical_claims": len(MATHEMATICAL_CLAIMS_REGISTER),
+        "resolved_mathematical_claims": resolved,
+        "statuses": {mc.claim_id: mc.lifecycle_status.value for mc in MATHEMATICAL_CLAIMS_REGISTER},
+        "errors": errors,
+        "passed": len(errors) == 0,
+    }
 
 
 def validate_claims() -> dict[str, Any]:
@@ -250,15 +406,11 @@ def validate_claims() -> dict[str, Any]:
             if not rec.module_path or ":" not in rec.module_path:
                 errors.append(f"Claim {rec.claim_id} missing valid module_path.")
                 continue
-            mod_name, attr_name = rec.module_path.split(":", 1)
-            try:
-                mod = importlib.import_module(mod_name)
-                if not hasattr(mod, attr_name):
-                    errors.append(f"Claim {rec.claim_id} symbol {attr_name} not found in {mod_name}.")
-                else:
-                    resolved += 1
-            except Exception as exc:  # pragma: no cover
-                errors.append(f"Claim {rec.claim_id} import error: {exc}")
+            err = _check_symbol(rec.module_path)
+            if err is not None:
+                errors.append(f"Claim {rec.claim_id}: {err}")
+            else:
+                resolved += 1
 
     return {
         "total_surveyed_files": TOTAL_SURVEYED_FILES,

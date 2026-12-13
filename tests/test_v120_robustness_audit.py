@@ -74,7 +74,7 @@ def _make_empirical_like_ld(p: int, seed: int = 42) -> np.ndarray:
 
 
 def test_version_and_claims_register_v120() -> None:
-    assert __version__ == "1.2.0"
+    assert __version__ == "2.0.0"
     res = validate_claims()
     assert res["passed"] is True
     assert res["bar_increment"] == 0
@@ -363,7 +363,7 @@ def test_5_schema_v2_and_audit_locus_cli(tmp_path: Path) -> None:
         assert req_key in doc, f"Missing mandatory schema v2 key: {req_key}"
 
     assert doc["backend_name"] == "enter-coloc"
-    assert doc["backend_version"] == "1.2.0"
+    assert doc["backend_version"] == "2.0.0"
     assert doc["n_snps_harmonized"] == p
     assert doc["thinning_flag"] is False
     assert doc["bar_increment"] == BAR_INCREMENT == 0

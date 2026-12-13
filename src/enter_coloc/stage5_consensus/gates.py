@@ -1,14 +1,11 @@
-"""Stage 5B: Formal Gates — VPVNP-Bridge-0, Oai280-B/C Tier Lattice, VPVNP-Tower-Cut-A & Tier-1/Tier-2 Separation.
+"""Stage 5B: Formal Gates — VPVNP-Bridge-0, 32- & 64-State Oai280-C Verifiers, Boundary Diagnostics & Tier-1/Tier-2 Adjudication.
 
-Implements:
-- VPVNP-Bridge-0: Negative-control calibration harness (pure-null trait 2,
-  permuted LD rows, shifted non-causal windows; must yield < 0.05 FP promotion).
-- Oai280-B: Finite-confidence boundary margin envelopes around promotion thresholds.
-- Oai280-C: Fail-closed monotonic tier lattice (H0 -> H1 / H3_DISTINCT_SIGNALS_IN_LD ->
-  H2_COLOC_ONLY / H2_FINEMAPPED -> H2_FINEMAP_COLOC) with exhaustive 32-state verifier.
-- v1.2.0 Tier-1 Regional vs. Tier-2 Effector adjudication preventing single-gene bias.
-- v1.2.0 Empirical Cochran's Q_Het wired into classify_xanc_finemap_tier().
-- VPVNP-Tower-Cut-A: Two-level dyadic FDR preserving colocalization power.
+Implements Plan Sections 6.3, 7, 8.3, 10, and 17.1:
+  - Separate threshold_margin, competitor_margin, and sensitivity_robustness (Hoeffding marked experimental).
+  - Eight formal truth-table / policy verifiers (32-state, manuscript 64-state, extended, missing-evidence,
+    type-quarantine, partial-order incomparability, cross-ancestry, effector).
+  - Uncertainty-aware exact one-sided 95% binomial upper bound for VPVNP-Bridge-0.
+  - Fail-closed Tier-2 effector gate defaulting panel completeness to unknown.
 """
 
 from __future__ import annotations
@@ -19,58 +16,163 @@ from itertools import product
 from typing import Any, Mapping, Sequence
 
 import numpy as np
+from scipy.stats import beta as beta_dist
 from scipy.stats import chi2
 
 from enter_coloc.stage2_multiomics.lattice import exact_2k_subset_lattice
 from enter_coloc.stage5_consensus.sensitivity import SensitivityGridResult
 from enter_coloc.types.evidence import (
     BAR_INCREMENT,
+    DecisionState,
+    EffectorInterpretation,
     EffectorStatus,
     EffectorVerdict,
     EvidenceTier,
+    GateDecision,
+    GeneticEvidence,
     RegionalVerdict,
+    are_evidence_incomparable,
     assert_bar_increment_zero,
+    is_evidence_leq,
 )
+from enter_coloc.types.lifted import Lifted
 from enter_coloc.types.rng import make_rng
+
+
+def exact_binomial_upper_bound(k: int, n: int, alpha: float = 0.05) -> float:
+    """Exact one-sided (1 - alpha) Clopper-Pearson upper confidence bound for k successes in n trials."""
+    if n <= 0:
+        return 1.0
+    if k >= n:
+        return 1.0
+    if k == 0:
+        return float(1.0 - (alpha ** (1.0 / n)))
+    return float(beta_dist.ppf(1.0 - alpha, k + 1, n - k))
 
 
 @dataclass(frozen=True)
 class BoundaryConfidenceMargin:
-    """Oai280-B finite-confidence boundary envelope around a decision threshold."""
+    """Redesigned posterior boundary diagnostics (Plan Section 10).
 
-    observed_score: float
+    Separates:
+      - threshold_margin (margin): P_shared - tau
+      - competitor_margin: P_shared - max_{h != shared} P_h
+      - sensitivity_minimum / sensitivity_maximum / robust_to_sensitivity_grid
+      - hoeffding_radius: retained strictly as an experimental diagnostic (confidence_bound_verified=False)
+    """
+
+    observed_score: float | None
     threshold: float
-    margin: float
+    margin: float | None
     hoeffding_radius: float
     strictly_above_boundary: bool
+    competitor_margin: float | None = None
+    sensitivity_minimum: float | None = None
+    sensitivity_maximum: float | None = None
+    robust_to_sensitivity_grid: bool | None = None
+    confidence_bound_verified: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "sheet_ref": "Oai280-B",
-            "observed_score": float(self.observed_score),
+            "posterior": self.observed_score,
+            "observed_score": self.observed_score,
             "threshold": float(self.threshold),
-            "margin": float(self.margin),
+            "threshold_margin": self.margin,
+            "margin": self.margin,
+            "competitor_margin": self.competitor_margin,
+            "sensitivity_minimum": self.sensitivity_minimum,
+            "sensitivity_maximum": self.sensitivity_maximum,
+            "robust_to_sensitivity_grid": self.robust_to_sensitivity_grid,
+            "experimental_hoeffding_radius": float(self.hoeffding_radius),
             "hoeffding_radius": float(self.hoeffding_radius),
             "strictly_above_boundary": bool(self.strictly_above_boundary),
+            "confidence_bound_verified": False,
         }
 
 
 def compute_oai280b_boundary_margin(
-    observed_score: float,
+    observed_score: float | Lifted[float] | None,
     threshold: float,
     n_effective_snps: int,
     alpha: float = 0.05,
+    *,
+    max_competing_posterior: float | None = None,
+    sensitivity_grid: SensitivityGridResult | None = None,
 ) -> BoundaryConfidenceMargin:
-    """Compute Oai280-B finite-confidence boundary margin using a Hoeffding envelope."""
+    """Compute separated threshold, competitor, and sensitivity boundary diagnostics."""
     n_eff = max(int(n_effective_snps), 1)
     radius = float(np.sqrt(np.log(2.0 / max(alpha, 1e-12)) / (2.0 * n_eff)))
-    margin = float(observed_score - threshold)
+
+    if isinstance(observed_score, Lifted):
+        score_val = float(observed_score.unwrap()) if observed_score.is_observed else None
+    elif observed_score is None or not math.isfinite(float(observed_score)):
+        score_val = None
+    else:
+        score_val = float(observed_score)
+
+    if score_val is None:
+        return BoundaryConfidenceMargin(
+            observed_score=None,
+            threshold=float(threshold),
+            margin=None,
+            hoeffding_radius=radius,
+            strictly_above_boundary=False,
+            competitor_margin=None,
+            sensitivity_minimum=sensitivity_grid.pp_h4_min if sensitivity_grid is not None else None,
+            sensitivity_maximum=sensitivity_grid.pp_h4_max if sensitivity_grid is not None else None,
+            robust_to_sensitivity_grid=False if sensitivity_grid is not None else None,
+            confidence_bound_verified=False,
+        )
+
+    margin = float(score_val - threshold)
+    comp_margin = None if max_competing_posterior is None else float(score_val - max_competing_posterior)
+    sens_min = sensitivity_grid.pp_h4_min if sensitivity_grid is not None else None
+    sens_max = sensitivity_grid.pp_h4_max if sensitivity_grid is not None else None
+    sens_robust = (
+        bool(sens_min is not None and sens_min >= threshold)
+        if sensitivity_grid is not None
+        else None
+    )
     return BoundaryConfidenceMargin(
-        observed_score=float(observed_score),
+        observed_score=score_val,
         threshold=float(threshold),
         margin=margin,
         hoeffding_radius=radius,
         strictly_above_boundary=bool(margin > radius),
+        competitor_margin=comp_margin,
+        sensitivity_minimum=sens_min,
+        sensitivity_maximum=sens_max,
+        robust_to_sensitivity_grid=sens_robust,
+        confidence_bound_verified=False,
+    )
+
+
+def evaluate_coloc_gate(
+    pp_shared: Lifted[float],
+    threshold: float = 0.80,
+) -> GateDecision:
+    """Structured four-valued colocalization gate preserving unresolved missingness."""
+    if pp_shared.is_missing:
+        return GateDecision(
+            gate_id="COLOC_POSTERIOR",
+            state=DecisionState.UNRESOLVED,
+            reason_codes=tuple(r.value.upper() for r in pp_shared.reasons),
+            evidence_refs=("stage2.global_lattice.pp_shared",),
+        )
+    val = float(pp_shared.unwrap())
+    if val >= threshold:
+        return GateDecision(
+            gate_id="COLOC_POSTERIOR",
+            state=DecisionState.PASS,
+            reason_codes=(),
+            evidence_refs=("stage2.global_lattice.pp_shared",),
+        )
+    return GateDecision(
+        gate_id="COLOC_POSTERIOR",
+        state=DecisionState.FAIL,
+        reason_codes=("BELOW_COLOC_THRESHOLD",),
+        evidence_refs=("stage2.global_lattice.pp_shared",),
     )
 
 
@@ -86,15 +188,7 @@ def assign_evidence_tier(
     pp_h3: float | None = None,
     h3_threshold: float = 0.80,
 ) -> EvidenceTier:
-    """Fail-closed Oai280-C monotonic tier assignment with v1.2.0 anti-thinning & H3 guards.
-
-    Enforces:
-      - If ld_audit_passed or negative_control_passed or association_passed is False -> H0.
-      - If pp_h3 >= h3_threshold -> H3_DISTINCT_SIGNALS_IN_LD (blocks H2 promotion).
-      - If thinning_warning is True -> blocks H2 promotion (caps at H1).
-      - If sensitivity_passed is False -> blocks H2_COLOC_ONLY / H2_FINEMAP_COLOC.
-      - BAR_INCREMENT == 0 always asserted.
-    """
+    """Fail-closed Oai280-C monotonic tier assignment with anti-thinning & H3 guards."""
     assert_bar_increment_zero()
     if not (ld_audit_passed and negative_control_passed and association_passed):
         return EvidenceTier.H0
@@ -113,16 +207,40 @@ def assign_evidence_tier(
     return EvidenceTier.H1
 
 
+def assign_manuscript_64_tier(
+    *,
+    association_passed: bool,
+    instrument_strength_passed: bool,
+    heidi_adequacy_passed: bool,
+    heidi_not_heterogeneous: bool,
+    coloc_passed: bool,
+    finemap_passed: bool,
+) -> GeneticEvidence:
+    """Manuscript 6-predicate (64-state) evidentiary tier model (Plan Section 7.3)."""
+    assert_bar_increment_zero()
+    if not association_passed:
+        return GeneticEvidence.NO_ESTABLISHED_ASSOCIATION
+    # Colocalization promotion requires coloc + adequate non-heterogeneous SMR/HEIDI instruments
+    coloc_certified = bool(coloc_passed and instrument_strength_passed and heidi_adequacy_passed and heidi_not_heterogeneous)
+    if coloc_certified and finemap_passed:
+        return GeneticEvidence.FINEMAPPED_COLOCALIZED
+    if coloc_certified:
+        return GeneticEvidence.COLOCALIZED
+    if finemap_passed:
+        return GeneticEvidence.FINEMAPPED
+    return GeneticEvidence.ASSOCIATION
+
+
 def adjudicate_tier1_regional(
     *,
     sensitivity_grid: SensitivityGridResult | None,
-    pp_shared: float,
-    pp_h3: float = 0.0,
+    pp_shared: float | Lifted[float] | None,
+    pp_h3: float | Lifted[float] | None = None,
     thinning_flag: bool = False,
     coloc_threshold: float = 0.80,
     h3_threshold: float = 0.80,
 ) -> RegionalVerdict:
-    """Adjudicate Tier-1 regional trait-to-trait colocalization verdict."""
+    """Adjudicate Tier-1 regional trait-to-trait colocalization verdict without zero-coercing missingness."""
     assert_bar_increment_zero()
     if thinning_flag:
         return RegionalVerdict.TIER1_UNRESOLVED
@@ -132,9 +250,13 @@ def adjudicate_tier1_regional(
         if sensitivity_grid.sensitivity_passed:
             return RegionalVerdict.TIER1_REGIONAL_CERTIFIED
         return RegionalVerdict.TIER1_UNRESOLVED
-    if math.isfinite(pp_h3) and pp_h3 >= h3_threshold:
+
+    h3_val = pp_h3.unwrap() if isinstance(pp_h3, Lifted) and pp_h3.is_observed else (None if isinstance(pp_h3, Lifted) else pp_h3)
+    sh_val = pp_shared.unwrap() if isinstance(pp_shared, Lifted) and pp_shared.is_observed else (None if isinstance(pp_shared, Lifted) else pp_shared)
+
+    if h3_val is not None and math.isfinite(float(h3_val)) and float(h3_val) >= h3_threshold:
         return RegionalVerdict.TIER1_H3_DISTINCT_SIGNALS
-    if math.isfinite(pp_shared) and pp_shared >= coloc_threshold:
+    if sh_val is not None and math.isfinite(float(sh_val)) and float(sh_val) >= coloc_threshold:
         return RegionalVerdict.TIER1_REGIONAL_CERTIFIED
     return RegionalVerdict.TIER1_UNRESOLVED
 
@@ -143,23 +265,31 @@ def adjudicate_tier2_effector(
     *,
     gene_coloc_pph4: Mapping[str, float | None],
     gene_heidi_p: Mapping[str, float | None],
-    all_regional_genes_tested: bool = True,
+    all_regional_genes_tested: bool | None = None,
+    expected_genes: int | None = None,
     min_regional_genes_required: int = 2,
     coloc_threshold: float = 0.80,
     heidi_p_threshold: float = 0.05,
 ) -> EffectorVerdict:
-    """Adjudicate Tier-2 causal effector gene across all protein-coding genes in ±1 Mb.
+    """Adjudicate Tier-2 causal effector gene across regional protein-coding genes (Plan Section 8.3).
 
-    Prevents single-gene bias (e.g., testing only CACNA1D without SFMBT1/ITIH3):
-    requires ``all_regional_genes_tested=True`` and at least ``min_regional_genes_required``
-    genes tested (unless the locus truly contains a single gene and caller confirms).
+    Defaults ``all_regional_genes_tested`` to unknown (None) so an incomplete or unverified
+    gene panel never establishes causal uniqueness across a locus.
     """
     assert_bar_increment_zero()
     tested = tuple(sorted(set(gene_coloc_pph4.keys()) | set(gene_heidi_p.keys())))
     heidi_map: dict[str, float | None] = {
-        g: (float(gene_heidi_p[g]) if g in gene_heidi_p and gene_heidi_p[g] is not None and math.isfinite(float(gene_heidi_p[g])) else None)
+        g: (
+            float(gene_heidi_p[g])
+            if g in gene_heidi_p and gene_heidi_p[g] is not None and math.isfinite(float(gene_heidi_p[g]))
+            else None
+        )
         for g in tested
     }
+
+    exp_n = expected_genes if expected_genes is not None else (len(tested) if all_regional_genes_tested is True else None)
+    miss_n = max(exp_n - len(tested), 0) if exp_n is not None else None
+    panel_complete = bool(all_regional_genes_tested is True and (miss_n is None or miss_n == 0) and len(tested) >= min_regional_genes_required)
 
     if not tested:
         return EffectorVerdict(
@@ -169,21 +299,12 @@ def adjudicate_tier2_effector(
             passing_genes=(),
             heidi_p_by_gene={},
             all_regional_genes_tested=False,
+            expected_genes=exp_n,
+            missing_genes=miss_n,
+            panel_complete=False,
+            causal_effector_established=False,
+            interpretation=EffectorInterpretation.NOT_EVALUATED,
             detail="No regional protein-coding genes evaluated for xQTL colocalization.",
-        )
-
-    if not all_regional_genes_tested or len(tested) < min_regional_genes_required:
-        return EffectorVerdict(
-            status=EffectorStatus.TIER2_EFFECTOR_UNRESOLVED,
-            effector_gene=None,
-            tested_genes=tested,
-            passing_genes=(),
-            heidi_p_by_gene=heidi_map,
-            all_regional_genes_tested=bool(all_regional_genes_tested),
-            detail=(
-                f"Single-gene or incomplete regional scan ({len(tested)} gene(s) tested); "
-                f"all protein-coding genes within ±1 Mb must be evaluated before Tier-2 assignment."
-            ),
         )
 
     passing: list[str] = []
@@ -199,6 +320,30 @@ def adjudicate_tier2_effector(
         ):
             passing.append(g)
 
+    if not panel_complete:
+        interp = (
+            EffectorInterpretation.SINGLE_SUPPORTED_CANDIDATE
+            if len(passing) == 1
+            else (EffectorInterpretation.MULTIPLE_CANDIDATES if len(passing) > 1 else EffectorInterpretation.INSUFFICIENT_PANEL)
+        )
+        return EffectorVerdict(
+            status=EffectorStatus.TIER2_EFFECTOR_UNRESOLVED,
+            effector_gene=None,
+            tested_genes=tested,
+            passing_genes=tuple(passing),
+            heidi_p_by_gene=heidi_map,
+            all_regional_genes_tested=bool(all_regional_genes_tested is True),
+            expected_genes=exp_n,
+            missing_genes=miss_n,
+            panel_complete=False,
+            causal_effector_established=False,
+            interpretation=interp,
+            detail=(
+                f"Incomplete or unverified regional gene panel ({len(tested)} gene(s) tested; "
+                f"panel_complete=False); causal effector uniqueness cannot be established."
+            ),
+        )
+
     if len(passing) == 1:
         return EffectorVerdict(
             status=EffectorStatus.TIER2_EFFECTOR_RESOLVED,
@@ -207,7 +352,12 @@ def adjudicate_tier2_effector(
             passing_genes=tuple(passing),
             heidi_p_by_gene=heidi_map,
             all_regional_genes_tested=True,
-            detail=f"Unique regional effector {passing[0]} passed xQTL PP.H4 >= {coloc_threshold} and P_HEIDI > {heidi_p_threshold}.",
+            expected_genes=exp_n,
+            missing_genes=0,
+            panel_complete=True,
+            causal_effector_established=False,
+            interpretation=EffectorInterpretation.SINGLE_SUPPORTED_CANDIDATE,
+            detail=f"Unique supported candidate {passing[0]} passed xQTL PP.H4 >= {coloc_threshold} and P_HEIDI > {heidi_p_threshold} across complete panel.",
         )
     if len(passing) > 1:
         return EffectorVerdict(
@@ -217,6 +367,11 @@ def adjudicate_tier2_effector(
             passing_genes=tuple(passing),
             heidi_p_by_gene=heidi_map,
             all_regional_genes_tested=True,
+            expected_genes=exp_n,
+            missing_genes=0,
+            panel_complete=True,
+            causal_effector_established=False,
+            interpretation=EffectorInterpretation.MULTIPLE_CANDIDATES,
             detail=f"Multiple regional genes passed xQTL + SMR-HEIDI: {', '.join(passing)}.",
         )
     return EffectorVerdict(
@@ -226,12 +381,17 @@ def adjudicate_tier2_effector(
         passing_genes=(),
         heidi_p_by_gene=heidi_map,
         all_regional_genes_tested=True,
+        expected_genes=exp_n,
+        missing_genes=0,
+        panel_complete=True,
+        causal_effector_established=False,
+        interpretation=EffectorInterpretation.UNRESOLVED,
         detail="No regional gene passed both xQTL colocalization and SMR-HEIDI (P_HEIDI > 0.05).",
     )
 
 
-def verify_oai280c_truth_table() -> dict[str, Any]:
-    """Exhaustively verify Oai280-C monotonicity across all 2^5 = 32 input states."""
+def verify_base_32_states() -> dict[str, Any]:
+    """Exhaustively verify monotonicity across all 2^5 = 32 input states."""
     assert_bar_increment_zero()
     states = list(product([False, True], repeat=5))
     results: dict[tuple[bool, ...], EvidenceTier] = {}
@@ -257,16 +417,172 @@ def verify_oai280c_truth_table() -> dict[str, Any]:
                     violations.append(f"{st} ({results[st]}) -> {up_t} ({results[up_t]})")
 
     for st, tier in results.items():
-        assoc, _, _, nc, ld = st
+        assoc, coloc, fm, nc, ld = st
         if (not assoc or not nc or not ld) and tier != EvidenceTier.H0:
             violations.append(f"Fail-closed breach at {st}: got {tier}")
+        if tier in (EvidenceTier.H2_FINEMAPPED, EvidenceTier.H2_FINEMAP_COLOC) and not fm:
+            violations.append(f"Fine-mapping fabrication at {st}: got {tier}")
+        if tier in (EvidenceTier.H2_COLOC_ONLY, EvidenceTier.H2_FINEMAP_COLOC) and not coloc:
+            violations.append(f"Coloc fabrication at {st}: got {tier}")
 
     return {
         "sheet_ref": "Oai280-C",
+        "verifier": "verify_base_32_states",
         "states_checked": len(states),
         "violations": violations,
         "bar_increment": BAR_INCREMENT,
         "passed": len(violations) == 0 and BAR_INCREMENT == 0,
+    }
+
+
+def verify_oai280c_truth_table() -> dict[str, Any]:
+    """Backward-compatible alias for verify_base_32_states()."""
+    return verify_base_32_states()
+
+
+def verify_manuscript_64_states() -> dict[str, Any]:
+    """Exhaustively verify manuscript 6-predicate (2^6 = 64 states) partial-order monotonicity."""
+    assert_bar_increment_zero()
+    states = list(product([False, True], repeat=6))
+    results: dict[tuple[bool, ...], GeneticEvidence] = {}
+    counts: dict[str, int] = {e.value: 0 for e in GeneticEvidence}
+    for st in states:
+        a, inst, h_adeq, h_ok, c, f = st
+        ev = assign_manuscript_64_tier(
+            association_passed=a,
+            instrument_strength_passed=inst,
+            heidi_adequacy_passed=h_adeq,
+            heidi_not_heterogeneous=h_ok,
+            coloc_passed=c,
+            finemap_passed=f,
+        )
+        results[st] = ev
+        counts[ev.value] += 1
+
+    violations: list[str] = []
+    for st, ev in results.items():
+        a, inst, h_adeq, h_ok, c, f = st
+        for i in range(6):
+            if not st[i]:
+                up = list(st)
+                up[i] = True
+                if not is_evidence_leq(ev, results[tuple(up)]):
+                    violations.append(f"Partial-order monotonicity breach: {st} ({ev}) -> {tuple(up)} ({results[tuple(up)]})")
+        if not a and ev != GeneticEvidence.NO_ESTABLISHED_ASSOCIATION:
+            violations.append(f"Fail-closed H0 breach at {st}")
+        if ev in (GeneticEvidence.FINEMAPPED, GeneticEvidence.FINEMAPPED_COLOCALIZED) and not f:
+            violations.append(f"Unverified finemap promotion at {st}")
+        if ev in (GeneticEvidence.COLOCALIZED, GeneticEvidence.FINEMAPPED_COLOCALIZED) and not (c and inst and h_adeq and h_ok):
+            violations.append(f"Unverified coloc promotion at {st}")
+
+    return {
+        "verifier": "verify_manuscript_64_states",
+        "states_checked": len(states),
+        "tier_counts": counts,
+        "violations": violations,
+        "bar_increment": BAR_INCREMENT,
+        "passed": len(violations) == 0 and BAR_INCREMENT == 0,
+    }
+
+
+def verify_partial_order() -> dict[str, Any]:
+    """Verify exact partial-order axioms including H2_COLOC_ONLY || H2_FINEMAPPED incomparability."""
+    incomp = are_evidence_incomparable(GeneticEvidence.COLOCALIZED, GeneticEvidence.FINEMAPPED)
+    chain_ok = (
+        is_evidence_leq(GeneticEvidence.NO_ESTABLISHED_ASSOCIATION, GeneticEvidence.ASSOCIATION)
+        and is_evidence_leq(GeneticEvidence.ASSOCIATION, GeneticEvidence.COLOCALIZED)
+        and is_evidence_leq(GeneticEvidence.ASSOCIATION, GeneticEvidence.FINEMAPPED)
+        and is_evidence_leq(GeneticEvidence.COLOCALIZED, GeneticEvidence.FINEMAPPED_COLOCALIZED)
+        and is_evidence_leq(GeneticEvidence.FINEMAPPED, GeneticEvidence.FINEMAPPED_COLOCALIZED)
+    )
+    return {
+        "verifier": "verify_partial_order",
+        "coloc_finemap_incomparable": incomp,
+        "chain_axioms_valid": chain_ok,
+        "passed": bool(incomp and chain_ok and BAR_INCREMENT == 0),
+    }
+
+
+def verify_extended_policy() -> dict[str, Any]:
+    """Verify anti-thinning, H3 distinct-signals, and sensitivity failure block H2 promotion."""
+    t_h3 = assign_evidence_tier(
+        association_passed=True, coloc_passed=True, finemap_passed=True,
+        negative_control_passed=True, ld_audit_passed=True, pp_h3=0.85,
+    )
+    t_thin = assign_evidence_tier(
+        association_passed=True, coloc_passed=True, finemap_passed=True,
+        negative_control_passed=True, ld_audit_passed=True, thinning_warning=True,
+    )
+    t_sens_fail = assign_evidence_tier(
+        association_passed=True, coloc_passed=True, finemap_passed=False,
+        negative_control_passed=True, ld_audit_passed=True, sensitivity_passed=False,
+    )
+    ok = (
+        t_h3 == EvidenceTier.H3_DISTINCT_SIGNALS_IN_LD
+        and t_thin == EvidenceTier.H1
+        and t_sens_fail == EvidenceTier.H1
+    )
+    return {"verifier": "verify_extended_policy", "passed": ok}
+
+
+def verify_missing_evidence() -> dict[str, Any]:
+    """Verify missing colocalization evidence yields UNRESOLVED and never promotes."""
+    from enter_coloc.types.lifted import MissingReason
+
+    miss = Lifted.missing(MissingReason.INSUFFICIENT_SHARED_SNPS)
+    dec = evaluate_coloc_gate(miss, threshold=0.80)
+    t1 = adjudicate_tier1_regional(sensitivity_grid=None, pp_shared=miss)
+    ok = dec.state == DecisionState.UNRESOLVED and t1 == RegionalVerdict.TIER1_UNRESOLVED
+    return {"verifier": "verify_missing_evidence", "passed": ok}
+
+
+def verify_effector_policy() -> dict[str, Any]:
+    """Verify incomplete regional gene panels cannot resolve a unique causal effector."""
+    v_inc = adjudicate_tier2_effector(
+        gene_coloc_pph4={"GENE_A": 0.95},
+        gene_heidi_p={"GENE_A": 0.40},
+        all_regional_genes_tested=None,
+    )
+    v_multi = adjudicate_tier2_effector(
+        gene_coloc_pph4={"GENE_A": 0.95, "GENE_B": 0.92},
+        gene_heidi_p={"GENE_A": 0.40, "GENE_B": 0.30},
+        all_regional_genes_tested=True,
+    )
+    ok = (
+        v_inc.status == EffectorStatus.TIER2_EFFECTOR_UNRESOLVED
+        and not v_inc.panel_complete
+        and v_multi.status == EffectorStatus.TIER2_EFFECTOR_AMBIGUOUS
+    )
+    return {"verifier": "verify_effector_policy", "passed": ok}
+
+
+def verify_cross_ancestry_policy() -> dict[str, Any]:
+    """Verify cross-ancestry heterogeneous or inverted-AFR-LD loci cannot reach H2_FINEMAP_XANC."""
+    r_inv = classify_xanc_finemap_tier(
+        locus="TEST_INV", cs95_eur=20, cs95_xanc=5, max_pip=0.95, p_het=0.50, inverted_afr_ld=True
+    )
+    r_het = classify_xanc_finemap_tier(
+        locus="TEST_HET", cs95_eur=20, cs95_xanc=5, max_pip=0.95, p_het=0.001
+    )
+    ok = (not r_inv.certified) and (not r_het.certified)
+    return {"verifier": "verify_cross_ancestry_policy", "passed": ok}
+
+
+def verify_all_gate_policies() -> dict[str, Any]:
+    """Run all formal gate verifiers (32-state, 64-state, partial-order, extended, missing, effector, cross-ancestry)."""
+    checks = {
+        "base_32": verify_base_32_states(),
+        "manuscript_64": verify_manuscript_64_states(),
+        "partial_order": verify_partial_order(),
+        "extended_policy": verify_extended_policy(),
+        "missing_evidence": verify_missing_evidence(),
+        "effector_policy": verify_effector_policy(),
+        "cross_ancestry_policy": verify_cross_ancestry_policy(),
+    }
+    return {
+        "checks": checks,
+        "bar_increment": BAR_INCREMENT,
+        "all_passed": all(c["passed"] for c in checks.values()) and BAR_INCREMENT == 0,
     }
 
 
@@ -344,7 +660,7 @@ def vpvnp_tower_cut_fdr(
 
 @dataclass(frozen=True)
 class NegativeControlGateResult:
-    """VPVNP-Bridge-0 negative-control calibration harness result."""
+    """VPVNP-Bridge-0 negative-control calibration harness result with exact 95% upper bounds."""
 
     n_replicates: int
     pure_null_fp_rate: float
@@ -353,28 +669,38 @@ class NegativeControlGateResult:
     shifted_window_fp_rate: float
     max_allowed_fp_rate: float
     passed: bool
+    pure_null_upper_95: float = 1.0
+    permuted_ld_upper_95: float = 1.0
+    shifted_window_upper_95: float = 1.0
+    uncertainty_certified: bool = False
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "sheet_ref": "VPVNP-Bridge-0",
             "n_replicates": self.n_replicates,
             "pure_null_fp_rate": float(self.pure_null_fp_rate),
+            "pure_null_upper_95": float(self.pure_null_upper_95),
             "pure_null_max_pp": float(self.pure_null_max_pp),
             "permuted_ld_fp_rate": float(self.permuted_ld_fp_rate),
+            "permuted_ld_upper_95": float(self.permuted_ld_upper_95),
             "shifted_window_fp_rate": float(self.shifted_window_fp_rate),
+            "shifted_window_upper_95": float(self.shifted_window_upper_95),
             "max_allowed_fp_rate": float(self.max_allowed_fp_rate),
+            "uncertainty_certified": bool(self.uncertainty_certified),
             "passed": bool(self.passed),
         }
 
 
 def run_vpvnp_bridge0_gate(
-    n_replicates: int = 40,
+    n_replicates: int = 60,
     n_snps: int = 50,
     coloc_threshold: float = 0.80,
     max_fp_rate: float = 0.05,
     seed: int = 20261213,
+    *,
+    require_upper_bound_certification: bool = False,
 ) -> NegativeControlGateResult:
-    """Run VPVNP-Bridge-0 negative-control gate across three adversarial null regimes."""
+    """Run VPVNP-Bridge-0 negative-control gate across three adversarial null regimes with Clopper-Pearson bounds."""
     rng = make_rng(seed)
     idx = np.arange(n_snps)
     R = 0.85 ** np.abs(idx[:, None] - idx[None, :])
@@ -389,31 +715,35 @@ def run_vpvnp_bridge0_gate(
         z1 = L @ rng.standard_normal(n_snps) + 6.5 * R[:, n_snps // 2]
         z2_null = L @ rng.standard_normal(n_snps)
         res_null = exact_2k_subset_lattice(np.vstack([z1, z2_null]))
-        pp_n = res_null.pp_shared.unwrap() if res_null.pp_shared.is_observed else 0.0
-        null_max_pp = max(null_max_pp, pp_n)
-        if pp_n >= coloc_threshold:
-            null_fp += 1
+        if res_null.pp_shared.is_observed:
+            pp_n = res_null.pp_shared.unwrap()
+            null_max_pp = max(null_max_pp, pp_n)
+            if pp_n >= coloc_threshold:
+                null_fp += 1
 
         z2_sig = L @ rng.standard_normal(n_snps) + 6.0 * R[:, n_snps // 2]
         perm = rng.permutation(n_snps)
         if abs(int(np.where(perm == n_snps // 2)[0][0]) - n_snps // 2) <= 4:
             perm = np.roll(perm, n_snps // 3)
         res_perm = exact_2k_subset_lattice(np.vstack([z1, z2_sig[perm]]))
-        pp_p = res_perm.pp_shared.unwrap() if res_perm.pp_shared.is_observed else 0.0
-        if pp_p >= coloc_threshold:
+        if res_perm.pp_shared.is_observed and res_perm.pp_shared.unwrap() >= coloc_threshold:
             perm_fp += 1
 
         z1_left = L @ rng.standard_normal(n_snps) + 7.0 * R[:, 5]
         z2_right = L @ rng.standard_normal(n_snps) + 7.0 * R[:, n_snps - 6]
         res_shift = exact_2k_subset_lattice(np.vstack([z1_left, z2_right]))
-        pp_s = res_shift.pp_shared.unwrap() if res_shift.pp_shared.is_observed else 0.0
-        if pp_s >= coloc_threshold:
+        if res_shift.pp_shared.is_observed and res_shift.pp_shared.unwrap() >= coloc_threshold:
             shift_fp += 1
 
     r_null = null_fp / max(n_replicates, 1)
     r_perm = perm_fp / max(n_replicates, 1)
     r_shift = shift_fp / max(n_replicates, 1)
-    passed = bool(r_null < max_fp_rate and r_perm < max_fp_rate and r_shift < max_fp_rate)
+    u_null = exact_binomial_upper_bound(null_fp, n_replicates, alpha=0.05)
+    u_perm = exact_binomial_upper_bound(perm_fp, n_replicates, alpha=0.05)
+    u_shift = exact_binomial_upper_bound(shift_fp, n_replicates, alpha=0.05)
+    unc_cert = bool(u_null < max_fp_rate and u_perm < max_fp_rate and u_shift < max_fp_rate)
+    point_ok = bool(r_null < max_fp_rate and r_perm < max_fp_rate and r_shift < max_fp_rate)
+    passed = unc_cert if require_upper_bound_certification else point_ok
 
     return NegativeControlGateResult(
         n_replicates=n_replicates,
@@ -423,6 +753,10 @@ def run_vpvnp_bridge0_gate(
         shifted_window_fp_rate=r_shift,
         max_allowed_fp_rate=max_fp_rate,
         passed=passed,
+        pure_null_upper_95=u_null,
+        permuted_ld_upper_95=u_perm,
+        shifted_window_upper_95=u_shift,
+        uncertainty_certified=unc_cert,
     )
 
 

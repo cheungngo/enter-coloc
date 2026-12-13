@@ -1,12 +1,14 @@
-"""Command-line interface for enter-coloc (v1.2.0).
+"""Command-line interface for enter-coloc (v2.0.0).
 
 Subcommands:
-  enter-coloc run         Run end-to-end 5-stage demo or shard audit
+  enter-coloc demo        Run a clearly labeled synthetic demonstration locus
+  enter-coloc run         Run 5-stage Enter-Coloc on an empirical shard + LD matrix
   enter-coloc audit-locus Dense harmonization + 4x9 sensitivity grid + pair LD + Tier-1/Tier-2 adjudication
-  enter-coloc benchmark   Run the 6-phase Go/No-Go benchmark suite
-  enter-coloc lint        Run the Enter-Coloc AST invariant linter
-  enter-coloc claims      Validate the Enter-sheet & OpenAI claims register
-  enter-coloc gate        Run VPVNP-Bridge-0 negative controls & Oai280-C truth table
+  enter-coloc validate    Validate a saved coloc_result_v2.json report and Merkle ledger
+  enter-coloc benchmark   Run the 6-phase Go/No-Go benchmark suite (with profile support)
+  enter-coloc lint        Run the Enter-Coloc AST invariant linter (EC001-EC012)
+  enter-coloc claims      Validate the Enter-sheet, OpenAI & Mathematical claims registers
+  enter-coloc gate        Run VPVNP-Bridge-0 negative controls & all formal gate verifiers
   enter-coloc plot        Generate a LocusCompare2-style standalone HTML/SVG audit report
 """
 
@@ -22,20 +24,36 @@ from typing import Any, Sequence
 import numpy as np
 
 from enter_coloc._version import __version__
-from enter_coloc.benchmarks.runner import run_six_phase_benchmarks
+from enter_coloc.benchmarks.runner import BenchmarkProfile, run_six_phase_benchmarks
 from enter_coloc.benchmarks.simulators import make_ar1_ld
 from enter_coloc.governance.ast_guard import lint_paths
-from enter_coloc.governance.claims import validate_claims
+from enter_coloc.governance.claims import validate_claims, validate_mathematical_claims
 from enter_coloc.pipeline import EnterColocPipeline
 from enter_coloc.stage1_audit.harmonize import DenseLocusHarmonizer, read_plink1_bim
 from enter_coloc.stage1_audit.kriging import validate_matched_pair_ld_across_ancestries
 from enter_coloc.stage4_kernel.parquet_io import read_summary_shard
-from enter_coloc.stage5_consensus.gates import run_vpvnp_bridge0_gate, verify_oai280c_truth_table
+from enter_coloc.stage5_consensus.gates import (
+    run_vpvnp_bridge0_gate,
+    verify_all_gate_policies,
+    verify_oai280c_truth_table,
+)
 from enter_coloc.viz import render_locuscompare_html
 
 
 def _sha256_file(path: Path) -> str:
     return hashlib.sha256(path.read_bytes()).hexdigest()
+
+
+def _load_ld_matrix(ld_path: str) -> np.ndarray:
+    p = Path(ld_path)
+    if p.suffix.lower() == ".npy":
+        return np.asarray(np.load(p), dtype=np.float64)
+    if p.suffix.lower() == ".json":
+        data = json.loads(p.read_text(encoding="utf-8"))
+        if isinstance(data, dict) and "ld_matrix" in data:
+            return np.asarray(data["ld_matrix"], dtype=np.float64)
+        return np.asarray(data, dtype=np.float64)
+    return np.asarray(np.loadtxt(p), dtype=np.float64)
 
 
 def _cmd_lint(args: argparse.Namespace) -> int:
@@ -51,24 +69,35 @@ def _cmd_lint(args: argparse.Namespace) -> int:
 
 def _cmd_claims(args: argparse.Namespace) -> int:
     res = validate_claims()
-    print(json.dumps(res, indent=2))
-    return 0 if res["passed"] else 1
+    math_res = validate_mathematical_claims()
+    out = {
+        **res,
+        "mathematical_claims": math_res,
+        "passed": bool(res["passed"] and math_res["passed"]),
+    }
+    print(json.dumps(out, indent=2))
+    return 0 if out["passed"] else 1
 
 
 def _cmd_gate(args: argparse.Namespace) -> int:
     bridge = run_vpvnp_bridge0_gate(n_replicates=args.replicates)
     tt = verify_oai280c_truth_table()
+    policies = verify_all_gate_policies()
     out = {
         "vpvnp_bridge0": bridge.to_dict(),
         "oai280c_truth_table": tt,
-        "all_passed": bool(bridge.passed and tt["passed"]),
+        "formal_gate_policies": policies,
+        "all_passed": bool(bridge.passed and tt["passed"] and policies["all_passed"]),
     }
     print(json.dumps(out, indent=2))
     return 0 if out["all_passed"] else 1
 
 
 def _cmd_benchmark(args: argparse.Namespace) -> int:
-    res = run_six_phase_benchmarks(smoke=args.smoke)
+    profile = BenchmarkProfile(args.profile) if args.profile else (
+        BenchmarkProfile.SMOKE if args.smoke else BenchmarkProfile.PR
+    )
+    res = run_six_phase_benchmarks(smoke=(profile == BenchmarkProfile.SMOKE), profile=profile)
     text = json.dumps(res, indent=2)
     if args.output:
         Path(args.output).write_text(text, encoding="utf-8")
@@ -76,25 +105,80 @@ def _cmd_benchmark(args: argparse.Namespace) -> int:
     return 0 if res["all_phases_passed"] else 1
 
 
+def _run_synthetic_demo(locus_id: str, ledger_out: str = "") -> int:
+    P = 40
+    R = make_ar1_ld(P, rho=0.82)
+    snp_ids = [f"rs{1000 + i}" for i in range(P)]
+    trait_names = ["GWAS", "eQTL_brain"]
+    Z = np.vstack([8.0 * R[:, 20], 7.5 * R[:, 20]])
+    pipe = EnterColocPipeline(production_mode=False)
+    rep = pipe.run_locus(
+        locus_id,
+        Z,
+        R,
+        trait_names=trait_names,
+        snp_ids=snp_ids,
+        ld_provenance="synthetic_demo",
+        analysis_mode="demo",
+    )
+    if ledger_out:
+        pipe.ledger.write_atomic(ledger_out)
+    print(json.dumps(rep.to_dict(), indent=2))
+    return 0
+
+
+def _cmd_demo(args: argparse.Namespace) -> int:
+    """Explicitly run a synthetic demonstration locus."""
+    return _run_synthetic_demo(args.locus_id or "DEMO_LOCUS_01", ledger_out=args.ledger_out)
+
+
 def _cmd_run(args: argparse.Namespace) -> int:
     if args.shard:
         snp_ids, trait_names, Z = read_summary_shard(args.shard)
-        R = make_ar1_ld(Z.shape[1], rho=0.80)
         locus_id = args.locus_id or Path(args.shard).stem
-    else:
-        P = 40
-        R = make_ar1_ld(P, rho=0.82)
-        snp_ids = [f"rs{1000 + i}" for i in range(P)]
-        trait_names = ["GWAS", "eQTL_brain"]
-        Z = np.vstack([8.0 * R[:, 20], 7.5 * R[:, 20]])
-        locus_id = args.locus_id or "DEMO_LOCUS_01"
+        if args.ld:
+            R = _load_ld_matrix(args.ld)
+            ld_prov = "empirical"
+            mode = "production"
+            prod_mode = not args.allow_synthetic
+        elif args.allow_synthetic:
+            print(
+                "WARNING: --allow-synthetic specified with --shard; using synthetic AR(1) LD (analysis_mode='simulation').",
+                file=sys.stderr,
+            )
+            R = make_ar1_ld(Z.shape[1], rho=0.80)
+            ld_prov = "synthetic_ar1"
+            mode = "simulation"
+            prod_mode = False
+        else:
+            print(
+                "ERROR: --shard requires an empirical LD matrix via --ld <path> "
+                "(synthetic AR(1) LD is forbidden for real data; pass --allow-synthetic only for simulations).",
+                file=sys.stderr,
+            )
+            return 2
 
-    pipe = EnterColocPipeline()
-    rep = pipe.run_locus(locus_id, Z, R, trait_names=trait_names, snp_ids=snp_ids)
-    if args.ledger_out:
-        pipe.ledger.write_atomic(args.ledger_out)
-    print(json.dumps(rep.to_dict(), indent=2))
-    return 0
+        pipe = EnterColocPipeline(production_mode=prod_mode)
+        rep = pipe.run_locus(
+            locus_id,
+            Z,
+            R,
+            trait_names=trait_names,
+            snp_ids=snp_ids,
+            ld_provenance=ld_prov,
+            analysis_mode=mode,
+        )
+        if args.ledger_out:
+            pipe.ledger.write_atomic(args.ledger_out)
+        print(json.dumps(rep.to_dict(), indent=2))
+        return 0
+
+    # No --shard provided: run explicitly tagged synthetic demo for backward compatibility
+    print(
+        "NOTE: Running synthetic demo locus (analysis_mode='demo'); use 'enter-coloc demo' or supply --shard and --ld for real data.",
+        file=sys.stderr,
+    )
+    return _run_synthetic_demo(args.locus_id or "DEMO_LOCUS_01", ledger_out=args.ledger_out)
 
 
 def _cmd_audit_locus(args: argparse.Namespace) -> int:
@@ -119,6 +203,8 @@ def _cmd_audit_locus(args: argparse.Namespace) -> int:
         lead_pair = tuple(payload["lead_pair"]) if payload.get("lead_pair") else None
         window_mb = float(payload.get("window_mb", args.window_mb))
         ref_n_snps = payload.get("ref_1000g_eur_n_snps", args.ref_1000g_eur_n_snps)
+        primary_ancestry = payload.get("primary_ancestry")
+        all_genes_tested = payload.get("all_regional_genes_tested", None)
     else:
         raise ValueError("--input-json is required for enter-coloc audit-locus.")
 
@@ -142,11 +228,14 @@ def _cmd_audit_locus(args: argparse.Namespace) -> int:
         ld_matrix=R,
         trait_names=trait_names,
         snp_ids=snp_ids,
+        primary_ancestry=primary_ancestry,
         window_mb=window_mb,
         ref_1000g_eur_n_snps=ref_n_snps,
         snp_positions_bp=snp_positions_bp,
         gene_xqtl_z_by_gene=gene_xqtl or None,
+        all_regional_genes_tested=all_genes_tested,
         run_sensitivity_grid=True,
+        analysis_mode="simulation" if args.allow_synthetic else "production",
     )
 
     pair_ld_report: dict[str, Any] | None = None
@@ -172,6 +261,7 @@ def _cmd_audit_locus(args: argparse.Namespace) -> int:
         f"ENTER-COLOC v{__version__} MASTER LOCUS AUDIT SUMMARY",
         f"Locus ID: {rep.locus_id}",
         f"Backend: {rep.backend_name} {rep.backend_version}",
+        f"Analysis Mode: {rep.analysis_mode}",
         f"Harmonized SNPs: {rep.n_snps_harmonized}",
         f"Thinning Flag: {rep.thinning_flag}",
         f"Window Sensitivity Pass: {rep.window_sensitivity_pass}",
@@ -204,13 +294,89 @@ def _cmd_audit_locus(args: argparse.Namespace) -> int:
     return 0
 
 
+def _cmd_validate(args: argparse.Namespace) -> int:
+    """Validate a saved coloc_result_v2.json report against schema invariants."""
+    report_path = Path(args.report)
+    doc = json.loads(report_path.read_text(encoding="utf-8"))
+    errors: list[str] = []
+    required_keys = (
+        "schema_version",
+        "locus_id",
+        "backend_name",
+        "backend_version",
+        "n_snps_harmonized",
+        "thinning_flag",
+        "tier1_regional_verdict",
+        "tier2_effector_verdict",
+        "evidence_tier",
+        "bar_increment",
+        "clinical_efficacy_implied",
+        "merkle_entry_hash",
+    )
+    for k in required_keys:
+        if k not in doc:
+            errors.append(f"Missing required key: {k}")
+    if doc.get("bar_increment") != 0:
+        errors.append(f"BAR_INCREMENT violation: {doc.get('bar_increment')} != 0")
+    if doc.get("clinical_efficacy_implied") is not False:
+        errors.append("clinical_efficacy_implied must be False.")
+    out = {
+        "report": str(report_path),
+        "schema_version": doc.get("schema_version"),
+        "locus_id": doc.get("locus_id"),
+        "errors": errors,
+        "passed": len(errors) == 0,
+    }
+    print(json.dumps(out, indent=2))
+    return 0 if out["passed"] else 1
+
+
 def _cmd_plot(args: argparse.Namespace) -> int:
+    if args.report:
+        payload = json.loads(Path(args.report).read_text(encoding="utf-8"))
+        # If payload is a locus input bundle with z_matrix + ld_matrix, run and plot
+        if "z_matrix" in payload and "ld_matrix" in payload:
+            Z = np.asarray(payload["z_matrix"], dtype=np.float64)
+            R = np.asarray(payload["ld_matrix"], dtype=np.float64)
+            snp_ids = list(payload.get("snp_ids", [f"rs{i}" for i in range(Z.shape[1])]))
+            trait_names = list(payload.get("trait_names", ["GWAS", "xQTL"]))
+            locus_id = str(payload.get("locus_id", args.locus_id))
+            pipe = EnterColocPipeline()
+            rep = pipe.run_locus(locus_id, Z, R, trait_names=trait_names, snp_ids=snp_ids)
+            render_locuscompare_html(rep, Z[0], Z[1], R, snp_ids=snp_ids, output_path=args.output)
+            print(f"Wrote LocusCompare2 audit HTML from {args.report} to {args.output}")
+            return 0
+        # Otherwise render summary HTML directly from saved report JSON
+        html = (
+            "<!DOCTYPE html><html><head><meta charset='utf-8'>"
+            f"<title>Enter-Coloc Locus Audit — {payload.get('locus_id', 'unknown')}</title></head>"
+            f"<body><h1>Enter-Coloc Locus Audit: {payload.get('locus_id', 'unknown')}</h1>"
+            f"<pre>{json.dumps(payload, indent=2)}</pre></body></html>"
+        )
+        Path(args.output).write_text(html, encoding="utf-8")
+        print(f"Wrote saved report audit HTML from {args.report} to {args.output}")
+        return 0
+
+    # Synthetic demo fallback (with explicit notice)
+    if not args.demo:
+        print(
+            "NOTE: No --report provided; rendering synthetic demo plot (pass --report <json> for real data or --demo explicitly).",
+            file=sys.stderr,
+        )
     P = 40
     R = make_ar1_ld(P, rho=0.82)
     snp_ids = [f"rs{1000 + i}" for i in range(P)]
     Z = np.vstack([8.0 * R[:, 20], 7.5 * R[:, 20]])
     pipe = EnterColocPipeline()
-    rep = pipe.run_locus(args.locus_id, Z, R, trait_names=["GWAS", "xQTL"], snp_ids=snp_ids)
+    rep = pipe.run_locus(
+        args.locus_id,
+        Z,
+        R,
+        trait_names=["GWAS", "xQTL"],
+        snp_ids=snp_ids,
+        ld_provenance="synthetic_demo",
+        analysis_mode="demo",
+    )
     render_locuscompare_html(rep, Z[0], Z[1], R, snp_ids=snp_ids, output_path=args.output)
     print(f"Wrote LocusCompare2 audit HTML to {args.output}")
     return 0
@@ -219,12 +385,12 @@ def _cmd_plot(args: argparse.Namespace) -> int:
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="enter-coloc",
-        description="Enter-Coloc: Five-stage formally audited genomic colocalization engine.",
+        description="Enter-Coloc v2.0.0: Five-stage formally audited genomic colocalization engine.",
     )
     parser.add_argument("--version", action="version", version=f"enter-coloc {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
 
-    p_lint = sub.add_parser("lint", help="Run AST invariant linter.")
+    p_lint = sub.add_parser("lint", help="Run AST invariant linter (EC001-EC012).")
     p_lint.add_argument("paths", nargs="+", help="Files or directories to lint.")
     p_lint.set_defaults(func=_cmd_lint)
 
@@ -232,19 +398,33 @@ def build_parser() -> argparse.ArgumentParser:
     p_claims.add_argument("action", choices=["validate"], help="Action to execute.")
     p_claims.set_defaults(func=_cmd_claims)
 
-    p_gate = sub.add_parser("gate", help="Run VPVNP-Bridge-0 & Oai280-C verification gates.")
+    p_gate = sub.add_parser("gate", help="Run VPVNP-Bridge-0 & formal gate policy verifiers.")
     p_gate.add_argument("--replicates", type=int, default=30, help="Negative-control replicates.")
     p_gate.set_defaults(func=_cmd_gate)
 
     p_bench = sub.add_parser("benchmark", help="Run 6-phase Go/No-Go benchmark suite.")
     p_bench.add_argument("--smoke", action="store_true", help="Run fast CI smoke configuration.")
+    p_bench.add_argument(
+        "--profile",
+        type=str,
+        default="",
+        choices=["smoke", "pr", "nightly", "release", "publication"],
+        help="Named benchmark profile.",
+    )
     p_bench.add_argument("--output", type=str, default="", help="Optional JSON output path.")
     p_bench.set_defaults(func=_cmd_benchmark)
 
-    p_run = sub.add_parser("run", help="Run 5-stage Enter-Coloc on a shard or synthetic demo locus.")
-    p_run.add_argument("--shard", type=str, default="", help="Optional Parquet/JSON shard path.")
+    p_demo = sub.add_parser("demo", help="Run a clearly labeled synthetic demonstration locus.")
+    p_demo.add_argument("--locus-id", type=str, default="DEMO_LOCUS_01", help="Demo locus identifier.")
+    p_demo.add_argument("--ledger-out", type=str, default="", help="Optional Merkle ledger output path.")
+    p_demo.set_defaults(func=_cmd_demo)
+
+    p_run = sub.add_parser("run", help="Run 5-stage Enter-Coloc on an empirical shard + LD matrix.")
+    p_run.add_argument("--shard", type=str, default="", help="Parquet/JSON summary shard path.")
+    p_run.add_argument("--ld", type=str, default="", help="Empirical LD matrix path (.npy, .json, or whitespace text).")
     p_run.add_argument("--locus-id", type=str, default="", help="Locus identifier.")
     p_run.add_argument("--ledger-out", type=str, default="", help="Optional Merkle ledger output path.")
+    p_run.add_argument("--allow-synthetic", action="store_true", help="Allow synthetic AR(1) LD (simulations only).")
     p_run.set_defaults(func=_cmd_run)
 
     p_audit = sub.add_parser(
@@ -263,7 +443,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_audit.add_argument("--allow-synthetic", action="store_true", help="Disable ZeroSimulationGuard (for synthetic benchmarks only).")
     p_audit.set_defaults(func=_cmd_audit_locus)
 
+    p_val = sub.add_parser("validate", help="Validate a saved coloc_result_v2.json report.")
+    p_val.add_argument("--report", type=str, required=True, help="Path to coloc_result_v2.json.")
+    p_val.set_defaults(func=_cmd_validate)
+
     p_plot = sub.add_parser("plot", help="Render standalone LocusCompare2-style HTML/SVG audit report.")
+    p_plot.add_argument("--report", type=str, default="", help="Path to saved report or locus JSON bundle.")
+    p_plot.add_argument("--demo", action="store_true", help="Render synthetic demonstration plot.")
     p_plot.add_argument("--locus-id", type=str, default="DEMO_LOCUS_01", help="Locus identifier.")
     p_plot.add_argument("--output", type=str, required=True, help="Output HTML file path.")
     p_plot.set_defaults(func=_cmd_plot)

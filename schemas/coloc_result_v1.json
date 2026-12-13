@@ -1,0 +1,28 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enter.grok.me/schemas/enter_coloc_result_v1.json",
+  "title": "Enter-Coloc Locus Audit Report v1",
+  "type": "object",
+  "required": [
+    "locus_id",
+    "evidence_tier",
+    "bar_increment",
+    "clinical_efficacy_implied",
+    "merkle_entry_hash",
+    "stage1_audits",
+    "stage2",
+    "stage4",
+    "stage5_concordance",
+    "boundary_margin"
+  ],
+  "properties": {
+    "locus_id": { "type": "string" },
+    "evidence_tier": {
+      "type": "string",
+      "enum": ["H0", "H1", "H2_COLOC_ONLY", "H2_FINEMAPPED", "H2_FINEMAP_COLOC"]
+    },
+    "bar_increment": { "type": "integer", "const": 0 },
+    "clinical_efficacy_implied": { "type": "boolean", "const": false },
+    "merkle_entry_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

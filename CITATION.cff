@@ -1,0 +1,17 @@
+cff-version: 1.2.0
+title: "Enter-Coloc: Five-Stage Formally Audited Genomic Colocalization Engine"
+message: "If you use Enter-Coloc in your research, please cite it as below."
+type: software
+authors:
+  - family-names: Cheung
+    given-names: Ngo
+version: "1.0.0"
+date-released: "2026-12-13"
+license: MIT
+repository-code: "https://github.com/cheungngo/enter-coloc"
+keywords:
+  - genomic colocalization
+  - fine-mapping
+  - multi-ancestry GWAS
+  - xQTL
+  - Enter Calculus

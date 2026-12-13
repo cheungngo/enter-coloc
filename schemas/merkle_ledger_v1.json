@@ -1,0 +1,36 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enter.grok.me/schemas/merkle_ledger_v1.json",
+  "title": "X-Form-Index-v4 Merkle Colocalization Ledger",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "engine_version",
+    "bar_increment",
+    "clinical_efficacy_implied",
+    "n_entries",
+    "merkle_root",
+    "entries"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "X-Form-Index-v4" },
+    "engine_version": { "type": "string" },
+    "bar_increment": { "type": "integer", "const": 0 },
+    "clinical_efficacy_implied": { "type": "boolean", "const": false },
+    "n_entries": { "type": "integer", "minimum": 0 },
+    "merkle_root": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+    "entries": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["seq", "locus_id", "prev_hash", "payload", "entry_hash"],
+        "properties": {
+          "seq": { "type": "integer", "minimum": 0 },
+          "locus_id": { "type": "string" },
+          "prev_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" },
+          "entry_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+        }
+      }
+    }
+  }
+}

@@ -30,6 +30,10 @@ class MissingReason(str, Enum):
 
     ALLELE_SWAP_QUARANTINED = "allele_swap_quarantined"
     KRIGING_RESIDUAL_EXCEEDED = "kriging_residual_exceeded"
+    KRIGING_LOGR_MISMATCH = "kriging_logr_mismatch"
+    THINNED_DENSITY_WARNING = "thinned_density_warning"
+    AWAITING_EMPIRICAL_1000G_PLINK = "awaiting_empirical_1000g_plink"
+    XQTL_ENDPOINT_UNAVAILABLE = "xqtl_endpoint_unavailable"
     RANK_DEFICIENT_LD = "rank_deficient_ld"
     NON_PSD_GRAM_SCHUR = "non_psd_gram_schur"
     UNDERPOWERED_OVERLAP = "underpowered_overlap"
@@ -137,6 +141,10 @@ class Lifted(Generic[T]):
     @property
     def is_observed(self) -> bool:
         return not self.is_missing
+
+    @property
+    def reason(self) -> MissingReason | None:
+        return self.reasons[0] if self.reasons else None
 
     def unwrap(self) -> T:
         if self.is_missing or self._value is None:

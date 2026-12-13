@@ -1,4 +1,4 @@
-"""AST Invariant Linter for enter-coloc (⊥_MISS != 0.0 & BAR_INCREMENT = 0).
+"""AST Invariant Linter for enter-coloc (⊥_MISS != 0.0, BAR_INCREMENT = 0, ZERO_SIMULATION_LOCK).
 
 Statically inspects Python source files to prevent:
   1. Silent zero-filling of missing values:
@@ -10,7 +10,10 @@ Statically inspects Python source files to prevent:
      - .where(cond, 0) / .mask(cond, 0) / np.ma.filled(..., 0)
   2. Mutation or reassignment of BAR_INCREMENT (direct, tuple-unpacking,
      globals()/vars(), or setattr).
-  3. Re-introducing excluded standing-lock families in production code.
+  3. Zero-Simulation Lock (v1.2.0): importing parametric AR(1) / simulated LD
+     generators from ``enter_coloc.benchmarks.simulators`` inside production
+     pipeline/stage modules (allowed only in ``benchmarks/``, ``tests/``, or
+     explicitly annotated demo lines).
 """
 
 from __future__ import annotations
@@ -56,12 +59,24 @@ def _extract_target_names(target: ast.AST) -> list[str]:
     return names
 
 
+def _is_simulation_allowed_path(file_path: str) -> bool:
+    norm = file_path.replace("\\", "/")
+    return (
+        "/benchmarks/" in norm
+        or norm.startswith("benchmarks/")
+        or "/tests/" in norm
+        or norm.startswith("tests/")
+        or norm.endswith("cli/main.py")
+    )
+
+
 def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViolation]:
     """Lint a single Python source string for Enter-Coloc AST invariants."""
     tree = ast.parse(source, filename=file_path)
     lines = source.splitlines()
     violations: list[LintViolation] = []
     is_evidence_def = file_path.replace("\\", "/").endswith("types/evidence.py")
+    sim_allowed = _is_simulation_allowed_path(file_path)
 
     for node in ast.walk(tree):
         lineno = int(node.lineno) if hasattr(node, "lineno") else -1
@@ -82,7 +97,6 @@ def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViola
                     LintViolation(file_path, lineno, "MISS_ZERO_COERCION", ".fillna(0) violates ⊥_MISS != 0.0.")
                 )
             elif attr_name in ("where", "mask") and len(node.args) >= 2 and _is_zero_literal(node.args[-1]):
-                # Distinguish pandas 2-arg .where(cond, 0) / .mask(cond, 0) and 3-arg np.where(c, a, 0)
                 if len(node.args) == 2 or (len(node.args) >= 3 and _is_zero_literal(node.args[2])):
                     violations.append(
                         LintViolation(file_path, lineno, "MISS_ZERO_COERCION", f".{attr_name}(..., 0) risks silent 0.0 missingness coercion.")
@@ -104,6 +118,15 @@ def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViola
                     violations.append(
                         LintViolation(file_path, lineno, "BAR_INCREMENT_LOCK", "Dynamic mutation of BAR_INCREMENT via setattr is forbidden.")
                     )
+            elif not sim_allowed and attr_name == "make_ar1_ld":
+                violations.append(
+                    LintViolation(
+                        file_path,
+                        lineno,
+                        "ZERO_SIMULATION_LOCK",
+                        "Parametric AR(1) LD generator make_ar1_ld is quarantined to benchmarks/simulators.py.",
+                    )
+                )
 
         # Rule 2: Assignment / mutation of BAR_INCREMENT outside types/evidence.py
         if isinstance(node, (ast.Assign, ast.AnnAssign, ast.AugAssign)):
@@ -124,12 +147,24 @@ def lint_source_text(source: str, file_path: str = "<string>") -> list[LintViola
                         violations.append(
                             LintViolation(file_path, lineno, "BAR_INCREMENT_LOCK", "BAR_INCREMENT must be strictly 0.")
                         )
-                # Catch globals()["BAR_INCREMENT"] = ... or vars(...)["BAR_INCREMENT"] = ...
                 if isinstance(tgt, ast.Subscript):
                     if isinstance(tgt.slice, ast.Constant) and tgt.slice.value == "BAR_INCREMENT":
                         violations.append(
                             LintViolation(file_path, lineno, "BAR_INCREMENT_LOCK", "Subscript mutation of BAR_INCREMENT is forbidden.")
                         )
+
+        # Rule 3: Zero-Simulation Lock on simulator imports in production modules
+        if not sim_allowed and isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            if "benchmarks.simulators" in mod:
+                violations.append(
+                    LintViolation(
+                        file_path,
+                        lineno,
+                        "ZERO_SIMULATION_LOCK",
+                        f"Production module cannot import from '{mod}'; simulators are quarantined to benchmarks/.",
+                    )
+                )
 
     return violations
 

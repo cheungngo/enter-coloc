@@ -1,17 +1,17 @@
-"""Stage 5A: LocusCompare2-style six-method concordance audit.
+"""Stage 5A: LocusCompare2-style six-method concordance audit with exact BackendProvenance (v1.2.0).
 
 Evaluates six complementary colocalization/causal-inference paradigms on a locus:
   1. Enter-Coloc   (exact 2^K subset-lattice posterior)
   2. ColocBoost    (proximity-adaptive boosting CoS)
   3. SharePro      (sparse-projection LD effect-group variational ELBO)
-  4. SuSiE-coloc   (single-effect bf_bf pairwise H4 posterior)
+  4. SuSiE-coloc   (single-effect bf_bf pairwise H4 posterior, or official R coloc::coloc.susie)
   5. SMR+HEIDI     (top-eQTL Mendelian randomization + heterogeneity in dependent instruments)
   6. TWAS/PrediXcan (LD-weighted cis-expression association Z-score)
 """
 
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Any
 
 import numpy as np
@@ -24,18 +24,25 @@ from enter_coloc.stage2_multiomics.sharepro import (
     run_sharepro_variational,
     wakefield_log_abf_from_z,
 )
+from enter_coloc.stage5_consensus.r_bridge import (
+    BackendProvenance,
+    native_python_provenance,
+)
 from enter_coloc.types.lifted import Lifted, MissingReason
 
 
 @dataclass(frozen=True)
 class MethodAuditVote:
-    """Single method's audited score and pass/fail vote."""
+    """Single method's audited score, pass/fail vote, and exact backend provenance."""
 
     method: str
     score: Lifted[float]
     passed: bool
     threshold: float
     aux_metrics: dict[str, Any]
+    backend_provenance: BackendProvenance = field(
+        default_factory=lambda: native_python_provenance("run_six_method_concordance")
+    )
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -44,6 +51,7 @@ class MethodAuditVote:
             "passed": bool(self.passed),
             "threshold": float(self.threshold),
             "aux_metrics": self.aux_metrics,
+            "backend_provenance": self.backend_provenance.to_dict(),
         }
 
 
@@ -96,20 +104,15 @@ def _run_smr_heidi(
     ze = float(z_eqtl[top_snp])
 
     denom = (zg ** 2) + (ze ** 2)
-    if denom <= 1e-12:
-        t_smr = 0.0
-    else:
-        t_smr = float((zg ** 2) * (ze ** 2) / denom)
+    t_smr = 0.0 if denom <= 1e-12 else float((zg ** 2) * (ze ** 2) / denom)
     p_smr = float(chi2.sf(t_smr, df=1))
 
-    # HEIDI instruments: SNPs with strong eQTL signal in moderate LD with top_snp (0.05 < r^2 < 0.90)
     r_top = ld_matrix[top_snp, idx]
     r2_top = r_top ** 2
     heidi_sel = idx[(r2_top >= 0.05) & (r2_top <= 0.90) & (np.abs(z_eqtl[idx]) >= 2.0)]
     n_heidi = int(heidi_sel.size)
 
     if n_heidi < min_heidi_snps:
-        # Fail-closed: insufficient HEIDI SNPs -> Lifted.missing, heidi_passed = False
         heidi_p_lifted: Lifted[float] = Lifted.missing(
             MissingReason.UNDERPOWERED_OVERLAP,
             sheet_ref="LocusCompare2",
@@ -118,11 +121,9 @@ def _run_smr_heidi(
         )
         return Lifted.observed(p_smr), heidi_p_lifted, n_heidi, False
 
-    # Ratio heterogeneity: d_j = (z_gwas_j / z_eqtl_j) - (z_gwas_top / z_eqtl_top)
     b_top = zg / ze if abs(ze) > 1e-8 else 0.0
     b_j = z_gwas[heidi_sel] / z_eqtl[heidi_sel]
     d = b_j - b_top
-    # Approximate variance of d_j under shared causal variant
     var_d = np.maximum((1.0 / (z_eqtl[heidi_sel] ** 2)) + (1.0 / max(ze ** 2, 1e-8)), 1e-4)
     q_heidi = float(np.sum((d ** 2) / var_d))
     p_heidi = float(chi2.sf(q_heidi, df=max(n_heidi - 1, 1)))
@@ -162,7 +163,7 @@ def run_six_method_concordance(
     coloc_threshold: float = 0.80,
     twas_p_threshold: float = 1e-3,
 ) -> SixMethodConcordanceResult:
-    """Run LocusCompare2-style 6-method concordance audit on a GWAS × xQTL locus."""
+    """Run LocusCompare2-style 6-method concordance audit on a GWAS x xQTL locus."""
     zg = np.asarray(z_gwas, dtype=np.float64)
     ze = np.asarray(z_eqtl, dtype=np.float64)
     R = np.asarray(ld_matrix, dtype=np.float64)
@@ -177,29 +178,43 @@ def run_six_method_concordance(
         passed=ec_passed,
         threshold=coloc_threshold,
         aux_metrics={"polarity_cone": lat.polarity_cone.value},
+        backend_provenance=native_python_provenance("exact_2k_subset_lattice"),
     )
 
     # 2. ColocBoost (proximity-adaptive boosting CoS)
     boost = run_proximity_adaptive_boosting(Z2, R, trait_names=("GWAS", "xQTL"))
-    best_cos_score = max(c.coupled_score for c in boost.cos_sets) if boost.cos_sets else float('nan')
-    cb_passed = bool(len(boost.cos_sets) >= 1 and best_cos_score >= 6.0)
+    if boost.cos_sets:
+        best_cos_score = max(c.coupled_score for c in boost.cos_sets)
+        cb_score: Lifted[float] = Lifted.observed(best_cos_score)
+        cb_passed = bool(best_cos_score >= 6.0)
+    else:
+        cb_score = Lifted.missing(MissingReason.NO_CONVERGENCE, sheet_ref="LocusCompare2", detail="No CoS sets detected.")
+        cb_passed = False
     v_cb = MethodAuditVote(
         method="ColocBoost",
-        score=Lifted.observed(best_cos_score),
+        score=cb_score,
         passed=cb_passed,
         threshold=6.0,
         aux_metrics={"n_cos": len(boost.cos_sets), "n_ucos": len(boost.ucos_sets)},
+        backend_provenance=native_python_provenance("run_proximity_adaptive_boosting"),
     )
 
     # 3. SharePro (sparse-projection LD effect groups)
     sp = run_sharepro_variational(Z2, R)
-    sp_max = max(g.group_coloc_prob for g in sp.groups) if sp.groups else float('nan')
+    if sp.groups:
+        sp_max = max(g.group_coloc_prob for g in sp.groups)
+        sp_score: Lifted[float] = Lifted.observed(sp_max)
+        sp_passed = bool(sp_max >= 0.50)
+    else:
+        sp_score = Lifted.missing(MissingReason.NO_CONVERGENCE, sheet_ref="LocusCompare2", detail="No SharePro groups.")
+        sp_passed = False
     v_sp = MethodAuditVote(
         method="SharePro",
-        score=Lifted.observed(sp_max),
-        passed=bool(sp_max >= 0.50),
+        score=sp_score,
+        passed=sp_passed,
         threshold=0.50,
         aux_metrics={"n_groups": len(sp.groups), "converged": sp.converged},
+        backend_provenance=native_python_provenance("run_sharepro_variational"),
     )
 
     # 4. SuSiE-coloc (pairwise coloc.bf_bf H4)
@@ -227,6 +242,7 @@ def run_six_method_concordance(
         passed=susie_pass,
         threshold=coloc_threshold,
         aux_metrics={},
+        backend_provenance=native_python_provenance("wakefield_bf_bf_coloc"),
     )
 
     # 5. SMR+HEIDI
@@ -237,6 +253,7 @@ def run_six_method_concordance(
         passed=smr_heidi_pass,
         threshold=1e-3,
         aux_metrics={"heidi_n_snps": heidi_n, "heidi_p": heidi_p.to_dict()},
+        backend_provenance=native_python_provenance("_run_smr_heidi"),
     )
 
     # 6. TWAS/PrediXcan
@@ -253,6 +270,7 @@ def run_six_method_concordance(
         passed=twas_pass,
         threshold=twas_p_threshold,
         aux_metrics={"twas_p": twas_p},
+        backend_provenance=native_python_provenance("_run_twas_predixcan"),
     )
 
     votes = (v_enter, v_cb, v_sp, v_susie, v_smr, v_twas)

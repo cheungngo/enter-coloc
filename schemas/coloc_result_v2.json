@@ -1,0 +1,76 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://enter.grok.me/schemas/enter_coloc_result_v2.json",
+  "title": "Enter-Coloc Locus Audit Report v2",
+  "type": "object",
+  "required": [
+    "schema_version",
+    "locus_id",
+    "backend_name",
+    "backend_version",
+    "n_snps_harmonized",
+    "thinning_flag",
+    "window_sensitivity_pass",
+    "tier1_regional_verdict",
+    "tier2_effector_verdict",
+    "evidence_tier",
+    "bar_increment",
+    "clinical_efficacy_implied",
+    "merkle_entry_hash",
+    "stage1_audits",
+    "stage2",
+    "stage4",
+    "stage5_concordance",
+    "boundary_margin"
+  ],
+  "properties": {
+    "schema_version": { "type": "string", "const": "2.0" },
+    "locus_id": { "type": "string" },
+    "backend_name": { "type": "string" },
+    "backend_version": { "type": "string" },
+    "n_snps_harmonized": { "type": "integer", "minimum": 0 },
+    "thinning_flag": { "type": "boolean" },
+    "window_sensitivity_pass": { "type": "boolean" },
+    "tier1_regional_verdict": {
+      "type": "string",
+      "enum": [
+        "TIER1_REGIONAL_CERTIFIED",
+        "TIER1_H3_DISTINCT_SIGNALS",
+        "TIER1_UNRESOLVED"
+      ]
+    },
+    "tier2_effector_verdict": {
+      "type": "object",
+      "required": ["status", "label", "effector_gene", "tested_genes", "passing_genes", "all_regional_genes_tested"],
+      "properties": {
+        "status": {
+          "type": "string",
+          "enum": [
+            "TIER2_EFFECTOR_RESOLVED",
+            "TIER2_EFFECTOR_AMBIGUOUS",
+            "TIER2_EFFECTOR_UNRESOLVED"
+          ]
+        },
+        "label": { "type": "string" },
+        "effector_gene": { "type": ["string", "null"] },
+        "tested_genes": { "type": "array", "items": { "type": "string" } },
+        "passing_genes": { "type": "array", "items": { "type": "string" } },
+        "all_regional_genes_tested": { "type": "boolean" }
+      }
+    },
+    "evidence_tier": {
+      "type": "string",
+      "enum": [
+        "H0",
+        "H1",
+        "H3_DISTINCT_SIGNALS_IN_LD",
+        "H2_COLOC_ONLY",
+        "H2_FINEMAPPED",
+        "H2_FINEMAP_COLOC"
+      ]
+    },
+    "bar_increment": { "type": "integer", "const": 0 },
+    "clinical_efficacy_implied": { "type": "boolean", "const": false },
+    "merkle_entry_hash": { "type": "string", "pattern": "^[0-9a-f]{64}$" }
+  }
+}

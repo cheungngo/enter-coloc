@@ -1,4 +1,4 @@
-"""Enter-sheet & OpenAI Audit Claims Register (T665U / T666U Partition).
+"""Enter-sheet & OpenAI Audit Claims Register (T665U / T666U Partition, v1.2.0).
 
 Tracks every incorporated sheet family, its bound implementation module, and
 standing exclusion locks across all 1,518 surveyed files.
@@ -26,7 +26,6 @@ class ClaimRecord:
     summary: str
 
 
-# Exact partition of all 1,518 surveyed files in T665U_MANUSCRIPT_SURVEY_APPENDIX.csv
 CORPUS_PARTITION_COUNTS: dict[str, int] = {
     "Front-Matter & Auxiliary": 540,
     "Core Roman I-XX (Conic)": 490,
@@ -184,6 +183,42 @@ CLAIMS_REGISTER: tuple[ClaimRecord, ...] = (
         stage="Stage 5",
         module_path="enter_coloc.stage5_consensus.ledger:MerkleColocLedger",
         summary="Append-only SHA-256 Merkle ledger enforcing BAR_INCREMENT = 0 (genetic coloc != clinical efficacy).",
+    ),
+    ClaimRecord(
+        claim_id="EC-015",
+        family="P1 / P2 / P9 / P12 Suite",
+        sheets=("P2-GramRate-ST", "Oai290-A"),
+        status="INCORPORATED",
+        stage="Stage 1",
+        module_path="enter_coloc.stage1_audit.harmonize:DenseLocusHarmonizer",
+        summary="Dense unthinned biallelic harmonization (GLGC/PGC3/PLINK1), anti-thinning pre-gate, and kriging_rss logLR filter.",
+    ),
+    ClaimRecord(
+        claim_id="EC-016",
+        family="VPVNP-* Audit Suite",
+        sheets=("VPVNP-Bridge-0", "Oai280-B"),
+        status="INCORPORATED",
+        stage="Stage 5",
+        module_path="enter_coloc.stage5_consensus.sensitivity:WindowPriorSensitivityGrid",
+        summary="4-window x 9-prior sensitivity grid with official R coloc::coloc.susie cross-verification bridge.",
+    ),
+    ClaimRecord(
+        claim_id="EC-017",
+        family="Dual-Ledger & Chrono-*",
+        sheets=("Dual-Ledger-DM-Mind-Obs-A", "Oai290-A"),
+        status="INCORPORATED",
+        stage="Stage 3",
+        module_path="enter_coloc.stage3_ancestry.susiex:assert_empirical_ld_matrix",
+        summary="Zero-Simulation Lock rejecting parametric AR(1) LD in production and emitting AWAITING_EMPIRICAL_1000G_PLINK.",
+    ),
+    ClaimRecord(
+        claim_id="EC-018",
+        family="OpenAI (Oai* & 372 Families)",
+        sheets=("Oai280-C", "Dual-Ledger-DM-Mind-Obs-B"),
+        status="INCORPORATED",
+        stage="Stage 5",
+        module_path="enter_coloc.stage5_consensus.gates:adjudicate_tier2_effector",
+        summary="Tier-1 Regional vs. Tier-2 Effector claim separation requiring all-gene ±1 Mb xQTL + SMR-HEIDI.",
     ),
     ClaimRecord(
         claim_id="EC-LOCK-001",

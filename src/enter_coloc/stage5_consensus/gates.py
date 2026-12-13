@@ -1,26 +1,36 @@
-"""Stage 5B: Formal Gates — VPVNP-Bridge-0, Oai280-B/C Tier Lattice, VPVNP-Tower-Cut-A.
+"""Stage 5B: Formal Gates — VPVNP-Bridge-0, Oai280-B/C Tier Lattice, VPVNP-Tower-Cut-A & Tier-1/Tier-2 Separation.
 
 Implements:
 - VPVNP-Bridge-0: Negative-control calibration harness (pure-null trait 2,
   permuted LD rows, shifted non-causal windows; must yield < 0.05 FP promotion).
 - Oai280-B: Finite-confidence boundary margin envelopes around promotion thresholds.
-- Oai280-C: Fail-closed monotonic tier lattice (H0 -> H1 -> H2_COLOC_ONLY /
-  H2_FINEMAPPED -> H2_FINEMAP_COLOC) with exhaustive 32-state truth-table verifier.
+- Oai280-C: Fail-closed monotonic tier lattice (H0 -> H1 / H3_DISTINCT_SIGNALS_IN_LD ->
+  H2_COLOC_ONLY / H2_FINEMAPPED -> H2_FINEMAP_COLOC) with exhaustive 32-state verifier.
+- v1.2.0 Tier-1 Regional vs. Tier-2 Effector adjudication preventing single-gene bias.
+- v1.2.0 Empirical Cochran's Q_Het wired into classify_xanc_finemap_tier().
 - VPVNP-Tower-Cut-A: Two-level dyadic FDR preserving colocalization power.
 """
 
 from __future__ import annotations
 
 import math
-
 from dataclasses import dataclass
 from itertools import product
-from typing import Any, Sequence
+from typing import Any, Mapping, Sequence
 
 import numpy as np
+from scipy.stats import chi2
 
 from enter_coloc.stage2_multiomics.lattice import exact_2k_subset_lattice
-from enter_coloc.types.evidence import BAR_INCREMENT, EvidenceTier, assert_bar_increment_zero
+from enter_coloc.stage5_consensus.sensitivity import SensitivityGridResult
+from enter_coloc.types.evidence import (
+    BAR_INCREMENT,
+    EffectorStatus,
+    EffectorVerdict,
+    EvidenceTier,
+    RegionalVerdict,
+    assert_bar_increment_zero,
+)
 from enter_coloc.types.rng import make_rng
 
 
@@ -71,28 +81,153 @@ def assign_evidence_tier(
     finemap_passed: bool,
     negative_control_passed: bool,
     ld_audit_passed: bool,
+    thinning_warning: bool = False,
+    sensitivity_passed: bool | None = None,
+    pp_h3: float | None = None,
+    h3_threshold: float = 0.80,
 ) -> EvidenceTier:
-    """Fail-closed Oai280-C monotonic tier assignment (all boolean inputs required).
+    """Fail-closed Oai280-C monotonic tier assignment with v1.2.0 anti-thinning & H3 guards.
 
     Enforces:
-      - If ld_audit_passed or negative_control_passed is False -> H0.
-      - If association_passed is False -> H0.
-      - H1 requires association_passed (plus ld_audit & negative_control).
-      - H2_COLOC_ONLY requires H1 + coloc_passed.
-      - H2_FINEMAPPED requires H1 + finemap_passed.
-      - H2_FINEMAP_COLOC requires H1 + coloc_passed + finemap_passed.
+      - If ld_audit_passed or negative_control_passed or association_passed is False -> H0.
+      - If pp_h3 >= h3_threshold -> H3_DISTINCT_SIGNALS_IN_LD (blocks H2 promotion).
+      - If thinning_warning is True -> blocks H2 promotion (caps at H1).
+      - If sensitivity_passed is False -> blocks H2_COLOC_ONLY / H2_FINEMAP_COLOC.
       - BAR_INCREMENT == 0 always asserted.
     """
     assert_bar_increment_zero()
     if not (ld_audit_passed and negative_control_passed and association_passed):
         return EvidenceTier.H0
-    if coloc_passed and finemap_passed:
+    if pp_h3 is not None and math.isfinite(pp_h3) and pp_h3 >= h3_threshold:
+        return EvidenceTier.H3_DISTINCT_SIGNALS_IN_LD
+    if thinning_warning:
+        return EvidenceTier.H1
+
+    effective_coloc = bool(coloc_passed and (sensitivity_passed is not False))
+    if effective_coloc and finemap_passed:
         return EvidenceTier.H2_FINEMAP_COLOC
-    if coloc_passed:
+    if effective_coloc:
         return EvidenceTier.H2_COLOC_ONLY
     if finemap_passed:
         return EvidenceTier.H2_FINEMAPPED
     return EvidenceTier.H1
+
+
+def adjudicate_tier1_regional(
+    *,
+    sensitivity_grid: SensitivityGridResult | None,
+    pp_shared: float,
+    pp_h3: float = 0.0,
+    thinning_flag: bool = False,
+    coloc_threshold: float = 0.80,
+    h3_threshold: float = 0.80,
+) -> RegionalVerdict:
+    """Adjudicate Tier-1 regional trait-to-trait colocalization verdict."""
+    assert_bar_increment_zero()
+    if thinning_flag:
+        return RegionalVerdict.TIER1_UNRESOLVED
+    if sensitivity_grid is not None:
+        if sensitivity_grid.h3_distinct_signals_flagged:
+            return RegionalVerdict.TIER1_H3_DISTINCT_SIGNALS
+        if sensitivity_grid.sensitivity_passed:
+            return RegionalVerdict.TIER1_REGIONAL_CERTIFIED
+        return RegionalVerdict.TIER1_UNRESOLVED
+    if math.isfinite(pp_h3) and pp_h3 >= h3_threshold:
+        return RegionalVerdict.TIER1_H3_DISTINCT_SIGNALS
+    if math.isfinite(pp_shared) and pp_shared >= coloc_threshold:
+        return RegionalVerdict.TIER1_REGIONAL_CERTIFIED
+    return RegionalVerdict.TIER1_UNRESOLVED
+
+
+def adjudicate_tier2_effector(
+    *,
+    gene_coloc_pph4: Mapping[str, float | None],
+    gene_heidi_p: Mapping[str, float | None],
+    all_regional_genes_tested: bool = True,
+    min_regional_genes_required: int = 2,
+    coloc_threshold: float = 0.80,
+    heidi_p_threshold: float = 0.05,
+) -> EffectorVerdict:
+    """Adjudicate Tier-2 causal effector gene across all protein-coding genes in ±1 Mb.
+
+    Prevents single-gene bias (e.g., testing only CACNA1D without SFMBT1/ITIH3):
+    requires ``all_regional_genes_tested=True`` and at least ``min_regional_genes_required``
+    genes tested (unless the locus truly contains a single gene and caller confirms).
+    """
+    assert_bar_increment_zero()
+    tested = tuple(sorted(set(gene_coloc_pph4.keys()) | set(gene_heidi_p.keys())))
+    heidi_map: dict[str, float | None] = {
+        g: (float(gene_heidi_p[g]) if g in gene_heidi_p and gene_heidi_p[g] is not None and math.isfinite(float(gene_heidi_p[g])) else None)
+        for g in tested
+    }
+
+    if not tested:
+        return EffectorVerdict(
+            status=EffectorStatus.TIER2_EFFECTOR_UNRESOLVED,
+            effector_gene=None,
+            tested_genes=(),
+            passing_genes=(),
+            heidi_p_by_gene={},
+            all_regional_genes_tested=False,
+            detail="No regional protein-coding genes evaluated for xQTL colocalization.",
+        )
+
+    if not all_regional_genes_tested or len(tested) < min_regional_genes_required:
+        return EffectorVerdict(
+            status=EffectorStatus.TIER2_EFFECTOR_UNRESOLVED,
+            effector_gene=None,
+            tested_genes=tested,
+            passing_genes=(),
+            heidi_p_by_gene=heidi_map,
+            all_regional_genes_tested=bool(all_regional_genes_tested),
+            detail=(
+                f"Single-gene or incomplete regional scan ({len(tested)} gene(s) tested); "
+                f"all protein-coding genes within ±1 Mb must be evaluated before Tier-2 assignment."
+            ),
+        )
+
+    passing: list[str] = []
+    for g in tested:
+        pph4 = gene_coloc_pph4.get(g)
+        hp = heidi_map.get(g)
+        if (
+            pph4 is not None
+            and math.isfinite(float(pph4))
+            and float(pph4) >= coloc_threshold
+            and hp is not None
+            and hp > heidi_p_threshold
+        ):
+            passing.append(g)
+
+    if len(passing) == 1:
+        return EffectorVerdict(
+            status=EffectorStatus.TIER2_EFFECTOR_RESOLVED,
+            effector_gene=passing[0],
+            tested_genes=tested,
+            passing_genes=tuple(passing),
+            heidi_p_by_gene=heidi_map,
+            all_regional_genes_tested=True,
+            detail=f"Unique regional effector {passing[0]} passed xQTL PP.H4 >= {coloc_threshold} and P_HEIDI > {heidi_p_threshold}.",
+        )
+    if len(passing) > 1:
+        return EffectorVerdict(
+            status=EffectorStatus.TIER2_EFFECTOR_AMBIGUOUS,
+            effector_gene=None,
+            tested_genes=tested,
+            passing_genes=tuple(passing),
+            heidi_p_by_gene=heidi_map,
+            all_regional_genes_tested=True,
+            detail=f"Multiple regional genes passed xQTL + SMR-HEIDI: {', '.join(passing)}.",
+        )
+    return EffectorVerdict(
+        status=EffectorStatus.TIER2_EFFECTOR_UNRESOLVED,
+        effector_gene=None,
+        tested_genes=tested,
+        passing_genes=(),
+        heidi_p_by_gene=heidi_map,
+        all_regional_genes_tested=True,
+        detail="No regional gene passed both xQTL colocalization and SMR-HEIDI (P_HEIDI > 0.05).",
+    )
 
 
 def verify_oai280c_truth_table() -> dict[str, Any]:
@@ -110,7 +245,6 @@ def verify_oai280c_truth_table() -> dict[str, Any]:
             ld_audit_passed=ld,
         )
 
-    # Check monotonicity: flipping any False -> True must never decrease tier rank
     violations: list[str] = []
     for st in states:
         base_rank = results[st].rank
@@ -122,7 +256,6 @@ def verify_oai280c_truth_table() -> dict[str, Any]:
                 if results[up_t].rank < base_rank:
                     violations.append(f"{st} ({results[st]}) -> {up_t} ({results[up_t]})")
 
-    # Check fail-closed invariants: if ld_audit=False or neg_ctrl=False or assoc=False -> H0
     for st, tier in results.items():
         assoc, _, _, nc, ld = st
         if (not assoc or not nc or not ld) and tier != EvidenceTier.H0:
@@ -179,12 +312,7 @@ def vpvnp_tower_cut_fdr(
     q1: float = 0.05,
     q2: float = 0.05,
 ) -> TowerCutFDRResult:
-    """Run VPVNP-Tower-Cut-A two-level hierarchical dyadic BH-FDR.
-
-    Level 1 screens loci at BH(q1), yielding R1 selected loci out of M.
-    Level 2 tests signals within each selected locus at BH(q2 * R1 / M),
-    preserving selective FDR control while boosting colocalization power.
-    """
+    """Run VPVNP-Tower-Cut-A two-level hierarchical dyadic BH-FDR."""
     M = len(locus_screen_pvalues)
     if len(within_locus_signal_pvalues) != M:
         raise ValueError("locus_screen_pvalues and within_locus_signal_pvalues must have same length.")
@@ -246,12 +374,7 @@ def run_vpvnp_bridge0_gate(
     max_fp_rate: float = 0.05,
     seed: int = 20261213,
 ) -> NegativeControlGateResult:
-    """Run VPVNP-Bridge-0 negative-control gate across three adversarial null regimes.
-
-    1) Pure-null second trait: Trait 1 has strong causal signal (Z1 up to 8), Trait 2 ~ N(0, R).
-    2) Permuted LD rows: Trait 1 & Trait 2 signals with randomly permuted variant alignment.
-    3) Shifted non-causal window: Trait 1 causal at index 5, Trait 2 causal at distant index 45 (r^2 ~ 0).
-    """
+    """Run VPVNP-Bridge-0 negative-control gate across three adversarial null regimes."""
     rng = make_rng(seed)
     idx = np.arange(n_snps)
     R = 0.85 ** np.abs(idx[:, None] - idx[None, :])
@@ -262,8 +385,7 @@ def run_vpvnp_bridge0_gate(
     perm_fp = 0
     shift_fp = 0
 
-    for rep in range(n_replicates):
-        # Regime 1: Pure-null Trait 2
+    for _rep in range(n_replicates):
         z1 = L @ rng.standard_normal(n_snps) + 6.5 * R[:, n_snps // 2]
         z2_null = L @ rng.standard_normal(n_snps)
         res_null = exact_2k_subset_lattice(np.vstack([z1, z2_null]))
@@ -272,10 +394,8 @@ def run_vpvnp_bridge0_gate(
         if pp_n >= coloc_threshold:
             null_fp += 1
 
-        # Regime 2: Permuted LD/variant alignment (breaks shared causal locus)
         z2_sig = L @ rng.standard_normal(n_snps) + 6.0 * R[:, n_snps // 2]
         perm = rng.permutation(n_snps)
-        # Ensure causal peak actually moved away from center block
         if abs(int(np.where(perm == n_snps // 2)[0][0]) - n_snps // 2) <= 4:
             perm = np.roll(perm, n_snps // 3)
         res_perm = exact_2k_subset_lattice(np.vstack([z1, z2_sig[perm]]))
@@ -283,7 +403,6 @@ def run_vpvnp_bridge0_gate(
         if pp_p >= coloc_threshold:
             perm_fp += 1
 
-        # Regime 3: Shifted non-causal window (distinct causal loci far apart)
         z1_left = L @ rng.standard_normal(n_snps) + 7.0 * R[:, 5]
         z2_right = L @ rng.standard_normal(n_snps) + 7.0 * R[:, n_snps - 6]
         res_shift = exact_2k_subset_lattice(np.vstack([z1_left, z2_right]))
@@ -307,6 +426,32 @@ def run_vpvnp_bridge0_gate(
     )
 
 
+def compute_cochran_q_het(
+    betas_by_ancestry: Mapping[str, float],
+    ses_by_ancestry: Mapping[str, float],
+) -> tuple[float, int, float]:
+    """Compute empirical inverse-variance weighted Cochran's Q_Het across harmonized multi-ancestry betas."""
+    common = [a for a in betas_by_ancestry if a in ses_by_ancestry]
+    weights: list[float] = []
+    betas: list[float] = []
+    for a in common:
+        b = float(betas_by_ancestry[a])
+        s = float(ses_by_ancestry[a])
+        if math.isfinite(b) and math.isfinite(s) and s > 0.0:
+            weights.append(1.0 / (s * s))
+            betas.append(b)
+    k = len(betas)
+    if k < 2:
+        return float("nan"), 0, float("nan")
+    w = np.asarray(weights, dtype=np.float64)
+    b_arr = np.asarray(betas, dtype=np.float64)
+    b_fe = float(np.sum(w * b_arr) / np.sum(w))
+    q_stat = float(np.sum(w * ((b_arr - b_fe) ** 2)))
+    df = k - 1
+    p_het = float(chi2.sf(q_stat, df=df))
+    return q_stat, df, p_het
+
+
 @dataclass(frozen=True)
 class StratifiedXAncFineMapOut:
     """Stratified cross-ancestry fine-mapping tier enforcing BAR_INCREMENT == 0."""
@@ -322,6 +467,8 @@ class StratifiedXAncFineMapOut:
     eps_op: float
     tier: str
     certified: bool
+    cochran_q: float | None = None
+    cochran_df: int | None = None
 
 
 def classify_xanc_finemap_tier(
@@ -330,7 +477,9 @@ def classify_xanc_finemap_tier(
     cs95_eur: int,
     cs95_xanc: int,
     max_pip: float,
-    p_het: float,
+    p_het: float | None = None,
+    betas_by_ancestry: Mapping[str, float] | None = None,
+    ses_by_ancestry: Mapping[str, float] | None = None,
     inverted_afr_ld: bool = False,
     is_mhc: bool = False,
     eps_op: float = 0.0,
@@ -339,23 +488,21 @@ def classify_xanc_finemap_tier(
     min_p_het: float = 0.05,
     mhc_eps_op_threshold: float = 0.50,
 ) -> StratifiedXAncFineMapOut:
-    """Assign stratified cross-ancestry fine-mapping outcome with structural quarantine gates.
-
-    Tiers:
-      - ``H1_MHC_UNSHRUNK``: MHC locus with eps_op > threshold or zero CS95 shrinkage.
-      - ``H1_HELD_AFR_INVERTED_LD``: AFR LD exceeds EUR LD (inverted haplotype).
-      - ``H1_HET_NOMINAL``: Cross-ancestry heterogeneity p_het < min_p_het.
-      - ``H2_FINEMAP_XANC``: Non-quarantined locus with CS95 shrinkage >= min_shrinkage and PIP >= min_pip.
-      - ``H1_SUGGESTIVE``: Otherwise.
-    """
+    """Assign stratified cross-ancestry fine-mapping outcome with empirical Cochran's Q_Het."""
     assert_bar_increment_zero()
+    q_stat: float | None = None
+    q_df: int | None = None
+    eff_p_het = float(p_het) if p_het is not None else float("nan")
+    if betas_by_ancestry is not None and ses_by_ancestry is not None:
+        q_stat, q_df, eff_p_het = compute_cochran_q_het(betas_by_ancestry, ses_by_ancestry)
+
     shrink = float(1.0 - (cs95_xanc / cs95_eur)) if cs95_eur > 0 else 0.0
 
     if is_mhc and (eps_op > mhc_eps_op_threshold or shrink <= 0.0):
         tier, cert = "H1_MHC_UNSHRUNK", False
     elif inverted_afr_ld:
         tier, cert = "H1_HELD_AFR_INVERTED_LD", False
-    elif not math.isfinite(p_het) or p_het < min_p_het:
+    elif not math.isfinite(eff_p_het) or eff_p_het < min_p_het:
         tier, cert = "H1_HET_NOMINAL", False
     elif shrink >= min_shrinkage and math.isfinite(max_pip) and max_pip >= min_pip:
         tier, cert = "H2_FINEMAP_XANC", True
@@ -368,10 +515,12 @@ def classify_xanc_finemap_tier(
         cs95_xanc=int(cs95_xanc),
         shrinkage=round(shrink, 4),
         max_pip=float(max_pip),
-        p_het=float(p_het),
+        p_het=float(eff_p_het),
         inverted_afr_ld=bool(inverted_afr_ld),
         is_mhc=bool(is_mhc),
         eps_op=float(eps_op),
         tier=tier,
         certified=cert,
+        cochran_q=q_stat,
+        cochran_df=q_df,
     )

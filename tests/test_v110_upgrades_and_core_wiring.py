@@ -23,7 +23,7 @@ from enter_coloc.types.lifted import Lifted
 
 
 def test_version_110() -> None:
-    assert enter_coloc.__version__ == "1.1.0"
+    assert tuple(int(x) for x in enter_coloc.__version__.split(".")[:2]) >= (1, 1)
 
 
 def test_lifted_roundtrip_and_missing_sentinel_parsing() -> None:

@@ -1,0 +1,53 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/cheungngo/enter-coloc/schemas/mathematical_claim.schema.json",
+  "title": "Enter-Coloc Mathematical Claim Record",
+  "type": "object",
+  "required": [
+    "claim_id",
+    "title",
+    "status",
+    "statement",
+    "module",
+    "assumptions",
+    "verified_by"
+  ],
+  "properties": {
+    "claim_id": {
+      "type": "string",
+      "pattern": "^MC-[0-9]{3}$"
+    },
+    "title": {
+      "type": "string",
+      "minLength": 3
+    },
+    "status": {
+      "type": "string",
+      "enum": [
+        "verified_proof",
+        "theorem_level_derivation",
+        "exact_finite_enumeration",
+        "asymptotic_approximation",
+        "heuristic_diagnostic",
+        "software_invariant"
+      ]
+    },
+    "statement": {
+      "type": "string",
+      "minLength": 10
+    },
+    "module": {
+      "type": "string"
+    },
+    "assumptions": {
+      "type": "array",
+      "items": { "type": "string" }
+    },
+    "verified_by": {
+      "type": "array",
+      "items": { "type": "string" },
+      "minItems": 1
+    }
+  },
+  "additionalProperties": false
+}

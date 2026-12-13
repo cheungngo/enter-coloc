@@ -324,3 +324,28 @@ def schur_kriging_audit(
         clean_mask=clean_mask,
         scale_tag=ScaleTag.Z_SCALE,
     )
+
+
+def validate_matched_pair_ld_across_ancestries(
+    *,
+    ld_by_ancestry: dict[str, np.ndarray],
+    snp_ids: list[str],
+    snp_a: str,
+    snp_b: str,
+    eps_op: float = 0.0,
+    is_mhc: bool = False,
+) -> dict[str, Any]:
+    """Audit matched-SNP-pair LD decoupling across EUR/AFR/EAS before Stage 3 pooling."""
+    from enter_coloc._compat import classify_ld_decoupling, compute_matched_pair_r2
+
+    r2_eur = compute_matched_pair_r2(ld_by_ancestry["EUR"], snp_ids, snp_a, snp_b) if "EUR" in ld_by_ancestry else float("nan")
+    r2_afr = compute_matched_pair_r2(ld_by_ancestry["AFR"], snp_ids, snp_a, snp_b) if "AFR" in ld_by_ancestry else float("nan")
+    r2_eas = compute_matched_pair_r2(ld_by_ancestry["EAS"], snp_ids, snp_a, snp_b) if "EAS" in ld_by_ancestry else float("nan")
+    return classify_ld_decoupling(
+        snp_pair=(snp_a, snp_b),
+        r2_eur=r2_eur,
+        r2_afr=r2_afr,
+        r2_eas=r2_eas,
+        eps_op=eps_op,
+        is_mhc=is_mhc,
+    )

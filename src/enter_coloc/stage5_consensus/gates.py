@@ -11,6 +11,8 @@ Implements:
 
 from __future__ import annotations
 
+import math
+
 from dataclasses import dataclass
 from itertools import product
 from typing import Any, Sequence
@@ -302,4 +304,74 @@ def run_vpvnp_bridge0_gate(
         shifted_window_fp_rate=r_shift,
         max_allowed_fp_rate=max_fp_rate,
         passed=passed,
+    )
+
+
+@dataclass(frozen=True)
+class StratifiedXAncFineMapOut:
+    """Stratified cross-ancestry fine-mapping tier enforcing BAR_INCREMENT == 0."""
+
+    locus: str
+    cs95_eur: int
+    cs95_xanc: int
+    shrinkage: float
+    max_pip: float
+    p_het: float
+    inverted_afr_ld: bool
+    is_mhc: bool
+    eps_op: float
+    tier: str
+    certified: bool
+
+
+def classify_xanc_finemap_tier(
+    *,
+    locus: str,
+    cs95_eur: int,
+    cs95_xanc: int,
+    max_pip: float,
+    p_het: float,
+    inverted_afr_ld: bool = False,
+    is_mhc: bool = False,
+    eps_op: float = 0.0,
+    min_shrinkage: float = 0.25,
+    min_pip: float = 0.80,
+    min_p_het: float = 0.05,
+    mhc_eps_op_threshold: float = 0.50,
+) -> StratifiedXAncFineMapOut:
+    """Assign stratified cross-ancestry fine-mapping outcome with structural quarantine gates.
+
+    Tiers:
+      - ``H1_MHC_UNSHRUNK``: MHC locus with eps_op > threshold or zero CS95 shrinkage.
+      - ``H1_HELD_AFR_INVERTED_LD``: AFR LD exceeds EUR LD (inverted haplotype).
+      - ``H1_HET_NOMINAL``: Cross-ancestry heterogeneity p_het < min_p_het.
+      - ``H2_FINEMAP_XANC``: Non-quarantined locus with CS95 shrinkage >= min_shrinkage and PIP >= min_pip.
+      - ``H1_SUGGESTIVE``: Otherwise.
+    """
+    assert_bar_increment_zero()
+    shrink = float(1.0 - (cs95_xanc / cs95_eur)) if cs95_eur > 0 else 0.0
+
+    if is_mhc and (eps_op > mhc_eps_op_threshold or shrink <= 0.0):
+        tier, cert = "H1_MHC_UNSHRUNK", False
+    elif inverted_afr_ld:
+        tier, cert = "H1_HELD_AFR_INVERTED_LD", False
+    elif not math.isfinite(p_het) or p_het < min_p_het:
+        tier, cert = "H1_HET_NOMINAL", False
+    elif shrink >= min_shrinkage and math.isfinite(max_pip) and max_pip >= min_pip:
+        tier, cert = "H2_FINEMAP_XANC", True
+    else:
+        tier, cert = "H1_SUGGESTIVE", False
+
+    return StratifiedXAncFineMapOut(
+        locus=locus,
+        cs95_eur=int(cs95_eur),
+        cs95_xanc=int(cs95_xanc),
+        shrinkage=round(shrink, 4),
+        max_pip=float(max_pip),
+        p_het=float(p_het),
+        inverted_afr_ld=bool(inverted_afr_ld),
+        is_mhc=bool(is_mhc),
+        eps_op=float(eps_op),
+        tier=tier,
+        certified=cert,
     )

@@ -181,7 +181,7 @@ def run_six_method_concordance(
 
     # 2. ColocBoost (proximity-adaptive boosting CoS)
     boost = run_proximity_adaptive_boosting(Z2, R, trait_names=("GWAS", "xQTL"))
-    best_cos_score = max((c.coupled_score for c in boost.cos_sets), default=0.0)
+    best_cos_score = max(c.coupled_score for c in boost.cos_sets) if boost.cos_sets else float('nan')
     cb_passed = bool(len(boost.cos_sets) >= 1 and best_cos_score >= 6.0)
     v_cb = MethodAuditVote(
         method="ColocBoost",
@@ -193,7 +193,7 @@ def run_six_method_concordance(
 
     # 3. SharePro (sparse-projection LD effect groups)
     sp = run_sharepro_variational(Z2, R)
-    sp_max = max((g.group_coloc_prob for g in sp.groups), default=0.0)
+    sp_max = max(g.group_coloc_prob for g in sp.groups) if sp.groups else float('nan')
     v_sp = MethodAuditVote(
         method="SharePro",
         score=Lifted.observed(sp_max),

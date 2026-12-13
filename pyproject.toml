@@ -37,10 +37,11 @@ dependencies = [
 ]
 
 [project.optional-dependencies]
+core = ["enter-core>=0.6.0"]
 gpu = ["torch>=2.2"]
 parquet = ["pyarrow>=14.0", "pandas>=2.0"]
 dev = ["pytest>=8.0", "ruff>=0.6", "mypy>=1.11"]
-all = ["torch>=2.2", "pyarrow>=14.0", "pandas>=2.0"]
+all = ["enter-core>=0.6.0", "torch>=2.2", "pyarrow>=14.0", "pandas>=2.0"]
 
 [project.scripts]
 enter-coloc = "enter_coloc.cli.main:main"

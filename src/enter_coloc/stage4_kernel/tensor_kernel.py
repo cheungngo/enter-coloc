@@ -245,3 +245,47 @@ def run_batched_tensor_kernel(
         fp32_max_abs_diff=max_diff,
         parity_passed=parity_ok,
     )
+
+
+def run_batched_tensor_kernel_chunked(
+    lbf_tensor: np.ndarray,
+    ld_blocks: list[np.ndarray] | None = None,
+    *,
+    chunk_size: int = 256,
+    config: BatchedKernelConfig | None = None,
+) -> BatchedKernelResult:
+    """Memory-bounded chunked wrapper around ``run_batched_tensor_kernel`` for Colab T4/L4 GPUs."""
+    X = np.asarray(lbf_tensor, dtype=np.float64)
+    if X.ndim != 4:
+        raise ValueError("lbf_tensor must be 4D of shape (B, K, G, P).")
+    n_blocks = int(X.shape[0])
+    if chunk_size <= 0 or n_blocks <= chunk_size:
+        return run_batched_tensor_kernel(X, ld_blocks=ld_blocks, config=config)
+
+    pp_h4_parts: list[np.ndarray] = []
+    pp_h3_parts: list[np.ndarray] = []
+    elbo_parts: list[np.ndarray] = []
+    paving_certs: list[Any] = []
+    max_diff = 0.0
+    parity_ok = True
+    backend_used = "numpy"
+    for start in range(0, n_blocks, chunk_size):
+        end = min(n_blocks, start + chunk_size)
+        sub_ld = ld_blocks[start:end] if ld_blocks is not None else None
+        sub = run_batched_tensor_kernel(X[start:end], ld_blocks=sub_ld, config=config)
+        pp_h4_parts.append(np.asarray(sub.pp_h4, dtype=np.float64))
+        pp_h3_parts.append(np.asarray(sub.pp_h3, dtype=np.float64))
+        elbo_parts.append(np.asarray(sub.elbo_3d, dtype=np.float64))
+        paving_certs.extend(sub.paving_certs)
+        max_diff = max(max_diff, float(sub.fp32_max_abs_diff))
+        parity_ok = parity_ok and bool(sub.parity_passed)
+        backend_used = sub.backend
+    return BatchedKernelResult(
+        pp_h4=np.concatenate(pp_h4_parts, axis=0),
+        pp_h3=np.concatenate(pp_h3_parts, axis=0),
+        elbo_3d=np.concatenate(elbo_parts, axis=0),
+        backend=backend_used,
+        paving_certs=paving_certs,
+        fp32_max_abs_diff=max_diff,
+        parity_passed=parity_ok,
+    )

@@ -1,4 +1,4 @@
-# Enter-Coloc (`v1.0.0`)
+# Enter-Coloc (`v1.1.0`)
 
 **Five-Stage, GPU-Accelerated, Formally Audited Genomic Colocalization Engine**
 
@@ -75,3 +75,12 @@ python -m unittest discover -s tests -v
 ## License
 
 MIT License — Copyright (c) 2026 Ngo Cheung.
+
+
+## What's New in v1.1.0
+
+- **`enter-core>=0.6.0` Ecosystem Wiring (`enter_coloc._compat`)**: Added `[project.optional-dependencies] core = ["enter-core>=0.6.0"]` with lossless `to_core_lifted()` / `from_core_lifted()` / `parse_lifted_float()` bridges and automatic delegation of stratified colocalization and matched-SNP-pair LD decoupling (preserving standalone execution when `enter-core` is absent).
+- **Stratified Cross-Ancestry Fine-Mapping Tiers (`enter_coloc.stage5_consensus.gates`)**: Added `classify_xanc_finemap_tier()` emitting `H2_FINEMAP_XANC`, `H1_HELD_AFR_INVERTED_LD`, `H1_HET_NOMINAL`, and `H1_MHC_UNSHRUNK` with `BAR_INCREMENT == 0` enforced structurally.
+- **Stage 1 Matched-SNP-Pair LD Pre-Audit (`enter_coloc.stage1_audit.kriging`)**: Added `validate_matched_pair_ld_across_ancestries()` prior to Stage 3 SuSiEx pooling.
+- **Enter-TWAS Locus Adapter (`enter_coloc.pipeline.from_enter_twas_locus`)**: Direct bridge for escalating `enter-twas` candidate loci into stratified anchor-trait colocalization + cross-ancestry LD auditing.
+- **Memory-Bounded Chunked Tensor Kernel (`enter_coloc.stage4_kernel.tensor_kernel`)**: Added `run_batched_tensor_kernel_chunked()` for Colab T4/L4 GPU VRAM bounds with exact CPU/GPU parity.

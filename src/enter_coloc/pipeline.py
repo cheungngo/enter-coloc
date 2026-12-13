@@ -189,3 +189,45 @@ class EnterColocPipeline:
             evidence_tier=tier,
             merkle_entry_hash=entry.entry_hash,
         )
+
+
+def from_enter_twas_locus(
+    *,
+    locus_id: str,
+    betas_by_trait: dict[str, np.ndarray],
+    ses_by_trait: dict[str, np.ndarray],
+    anchor_trait: str,
+    ld_by_ancestry: dict[str, np.ndarray] | None = None,
+    snp_ids: list[str] | None = None,
+    lead_pair: tuple[str, str] | None = None,
+    eps_op: float = 0.0,
+    is_mhc: bool = False,
+    min_coloc_pph4: float = 0.80,
+) -> dict[str, Any]:
+    """Adapter converting an Enter-TWAS locus summary into stratified coloc + LD audit output."""
+    from enter_coloc._compat import HAS_ENTER_CORE, ENTER_CORE_VERSION, stratify_anchor_multitrait_coloc
+    from enter_coloc.stage1_audit.kriging import validate_matched_pair_ld_across_ancestries
+
+    coloc_strat = stratify_anchor_multitrait_coloc(
+        betas_by_trait,
+        ses_by_trait,
+        anchor_trait=anchor_trait,
+        min_coloc_pph4=min_coloc_pph4,
+    )
+    ld_audit: dict[str, Any] | None = None
+    if ld_by_ancestry is not None and snp_ids is not None and lead_pair is not None:
+        ld_audit = validate_matched_pair_ld_across_ancestries(
+            ld_by_ancestry=ld_by_ancestry,
+            snp_ids=snp_ids,
+            snp_a=lead_pair[0],
+            snp_b=lead_pair[1],
+            eps_op=eps_op,
+            is_mhc=is_mhc,
+        )
+    return {
+        "locus_id": locus_id,
+        "enter_core_wired": HAS_ENTER_CORE,
+        "enter_core_version": ENTER_CORE_VERSION,
+        "coloc_stratified": coloc_strat,
+        "ld_decoupling_audit": ld_audit,
+    }

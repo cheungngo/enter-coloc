@@ -61,3 +61,16 @@ __all__ = [
     "vpvnp_tower_cut_fdr",
     "weyl_spectral_floor",
 ]
+
+from enter_coloc._compat import (
+    ENTER_CORE_VERSION,
+    HAS_ENTER_CORE,
+    from_core_lifted,
+    parse_lifted_float,
+    stratify_anchor_multitrait_coloc,
+    to_core_lifted,
+)
+from enter_coloc.pipeline import from_enter_twas_locus
+from enter_coloc.stage1_audit.kriging import validate_matched_pair_ld_across_ancestries
+from enter_coloc.stage4_kernel.tensor_kernel import run_batched_tensor_kernel_chunked
+from enter_coloc.stage5_consensus.gates import StratifiedXAncFineMapOut, classify_xanc_finemap_tier

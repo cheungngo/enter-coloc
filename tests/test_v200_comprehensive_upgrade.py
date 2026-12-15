@@ -67,7 +67,7 @@ from enter_coloc.types.locus import HarmonizedLocus, InputProvenance, VariantKey
 
 
 def test_version_and_bar_increment_lock() -> None:
-    assert enter_coloc.__version__ == "2.0.0"
+    assert enter_coloc.__version__ == "2.1.0"
     assert BAR_INCREMENT == 0
 
 

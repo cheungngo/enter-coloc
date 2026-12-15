@@ -39,6 +39,11 @@ class ObservationState(str, Enum):
 
 
 class MissingReason(str, Enum):
+    NOT_EVALUATED = "NOT_EVALUATED"
+    PALINDROMIC_DROPPED = "PALINDROMIC_DROPPED"
+    ALLELE_UNRESOLVED = "ALLELE_UNRESOLVED"
+    NONCONVERGED = "NONCONVERGED"
+    NO_CREDIBLE_SET = "NO_CREDIBLE_SET"
     """Typed provenance reasons for non-observed states (⊥_MISS)."""
 
     ALLELE_SWAP_QUARANTINED = "allele_swap_quarantined"

@@ -286,3 +286,24 @@ __all__ = [
     "wakefield_log_abf",
     "weyl_spectral_floor",
 ]
+
+from enter_coloc.multilocus import (
+    ColocBackendName,
+    DensityClass,
+    EffectorAdjudicationResult,
+    MolecularEvidenceKind,
+    MultiWindowAdjudication,
+    MultiWindowVerdict,
+    SignalIdentity,
+    SignalTrackingReport,
+    SuSiEDiagnosticFlag,
+    SuSiEFitAudit,
+    VariantUniverseAudit,
+    WindowColocObservation,
+    adjudicate_molecular_effector,
+    adjudicate_multi_window,
+    audit_susie_fit,
+    audit_variant_universe,
+    orient_allele_sign_strict,
+    track_signals_across_windows,
+)

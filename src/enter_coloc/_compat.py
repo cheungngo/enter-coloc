@@ -1,4 +1,4 @@
-"""Optional wiring layer connecting enter-coloc to enter-core>=0.6.0.
+"""Optional wiring layer connecting enter-coloc to enter-core>=2.1.0.
 
 When ``enter-core`` is installed, ``enter-coloc`` delegates shared lifted-value parsing,
 stratified HyPrColoc, matched-SNP-pair LD decoupling, and AST linting to ``enter-core``
@@ -12,6 +12,8 @@ import math
 from typing import Any
 
 import numpy as np
+
+MIN_ENTER_CORE_VERSION: str = "2.1.0"
 
 from enter_coloc.types.lifted import Lifted as ColocLifted
 from enter_coloc.types.lifted import MissingReason as ColocMissingReason
@@ -37,7 +39,7 @@ try:
 
     HAS_ENTER_CORE = True
     ENTER_CORE_VERSION = str(_enter_core.__version__)
-except Exception:  # noqa: BLE001
+except ModuleNotFoundError:  # noqa: BLE001
     _enter_core = None
     _CoreLifted = None
     _CoreMissingReason = None

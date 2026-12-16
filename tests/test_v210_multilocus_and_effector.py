@@ -22,7 +22,7 @@ from enter_coloc.types.lifted import Lifted, MissingReason
 
 
 def test_version_is_210() -> None:
-    assert enter_coloc.__version__ == "3.0.0"
+    assert enter_coloc.__version__ == "3.1.0"
 
 
 def test_anti_thinning_blocks_subsampled_locus_e097_06() -> None:

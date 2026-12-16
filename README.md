@@ -1,4 +1,4 @@
-# Enter-Coloc (`v3.0.0` — ENTER-SIS 2.0)
+# Enter-Coloc (`v3.1.0` — ENTER-SIS 2.0)
 
 **Five-Stage, Formally Audited Genomic Colocalization Engine**
 
@@ -6,7 +6,7 @@
 
 ## Five-Stage Certified Architecture
 
-| Stage | Frontier Mechanism | Key v3.0.0 Guarantees & Certificates |
+| Stage | Frontier Mechanism | Key v3.1.0 Guarantees & Certificates |
 | :--- | :--- | :--- |
 | **Stage 1** | Dense Unthinned Harmonization, Anti-Thinning Pre-Gate, Schur-Kriging (`kriging_rss` logLR), LD Validation & Witness Lifting | `DenseLocusCompletenessCertificate` (`COLOC-05`), `LDValidationReport`, `Oai290-A` (`Lifted[T]` with `ObservationState` + lossless JSON round-trip), `Oai282-A` (Z vs $\hat{\beta}$ scale separation) |
 | **Stage 2** | Coupled Multi-Omics Variational Boosting, Exact $2^{K+1}-K-1$ Lattice (`PARTITION_EXACT` / `TRUNCATED_BINOMIAL`) & Resilient xQTL Connector | `SignalPairEvidence` (`COLOC-04`), `MolecularPhenotypeNode` (`COLOC-08`), ColocBoost (`CoS`/`uCoS`), SharePro effect-group ELBO |
@@ -51,7 +51,7 @@ enter-coloc claims validate
 enter-coloc gate
 ```
 
-## What's New in v3.0.0 (ENTER-SIS 2.0)
+## What's New in v3.1.0 (ENTER-SIS 2.0)
 
 - **Authoritative Versioned Entry Point & Cancellation-Free Kernel (`api_v3.py`, COLOC-01/02/06)**: Added `analyze_colocalization(locus, model, priors, ld_reference=None, policy=None)` returning `ColocalizationAnalysisResult` with mandatory `pp34 = pp_h3 + pp_h4`, weak-joint-posterior-guarded `rho_4_given_34` (`E103-10`), `ColocBackendCertificate` (never silently swallowing backend errors), `ColocEvidenceCeiling` (`BAR_INCREMENT = 0`, never deriving independent replication from `pp_h4 >= 0.75`, fail-closed validation gates `E103-23`, clinical annotation isolation `E103-24`), and `compute_exact_coloc_abf_cancellation_free` ($O(M)$ log-domain prefix/suffix $S_3$).
 - **MR–Colocalization Disagreement Classifier (`disagreement.py`, COLOC-03)**: Added `MRColocRelationship` enum and `classify_mr_coloc_disagreement` handling Study 103EvA cases (`IL1RL1` distinct signals `E103-09`, `CYSLTR1/2` insufficient joint support `E103-10`, `PDE4C` coverage-limited `E103-11`).
@@ -62,3 +62,7 @@ enter-coloc gate
 ## License
 
 MIT License — Copyright (c) 2026 Ngo Cheung.
+
+## v3.1.0 (ENTER-SIS 2.0 Plan I & II Complete)
+- Added `enter_coloc.adapters_v31`: strict `coloc_abf_arrays` adapter, `coloc_replication_gate` (`PP.H4` cannot increment replication), round-trip missing-reason mapping to `enter-core`, order-independent `SignalIdentity` tracking, and `ConsensusIndependenceAudit`.
+- Aligned `_compat.py` floor to `enter-core>=2.1.0` with narrow `ModuleNotFoundError` handling, added `compatibility.toml`, `CHANGELOG.md`, and CI.

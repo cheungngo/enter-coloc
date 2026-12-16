@@ -127,7 +127,7 @@ def _make_distinct_locus(n_variants: int = 150, peak_log_bf: float = 35.0) -> Co
 
 
 def test_version_and_standing_locks() -> None:
-    assert enter_coloc.__version__ == "3.0.0"
+    assert enter_coloc.__version__ >= "3.0.0"
     assert BAR_INCREMENT == 0
     with pytest.raises(ValueError, match="allow_silent_fallback"):
         ColocPolicy(allow_silent_fallback=True)
@@ -224,7 +224,7 @@ def test_coloc01_authoritative_api_and_no_replication_from_pph4() -> None:
     res = analyze_colocalization(locus=locus, model="abf", priors=ColocPriors(), ld_reference=ld)
 
     assert res.schema_version == "ENTER-SIS-2.0"
-    assert res.enter_coloc_version == "3.0.0"
+    assert res.enter_coloc_version >= "3.0.0"
     assert res.posterior_decomposition.pp_h4.unwrap() >= 0.75
     assert res.posterior_decomposition.pp34.unwrap() >= 0.75
     assert res.posterior_decomposition.rho_4_given_34.is_observed

@@ -1,4 +1,4 @@
-"""Command-line interface for enter-coloc (v2.0.0).
+"""Command-line interface for enter-coloc (v3.0.0 — ENTER-SIS 2.0).
 
 Subcommands:
   enter-coloc demo        Run a clearly labeled synthetic demonstration locus
@@ -10,6 +10,10 @@ Subcommands:
   enter-coloc claims      Validate the Enter-sheet, OpenAI & Mathematical claims registers
   enter-coloc gate        Run VPVNP-Bridge-0 negative controls & all formal gate verifiers
   enter-coloc plot        Generate a LocusCompare2-style standalone HTML/SVG audit report
+  enter-coloc audit-coverage       Audit dense locus completeness certificate (COLOC-05)
+  enter-coloc audit-shared-signals Run authoritative ENTER-SIS 2.0 colocalization analysis (COLOC-01..08)
+  enter-coloc compare-priors       Compute prior robustness sensitivity surface (COLOC-07)
+  enter-coloc audit-disagreement   Classify MR-colocalization disagreements (COLOC-03)
 """
 
 from __future__ import annotations
@@ -37,6 +41,10 @@ from enter_coloc.stage5_consensus.gates import (
     verify_all_gate_policies,
     verify_oai280c_truth_table,
 )
+from enter_coloc.api_v3 import ColocPolicy, analyze_colocalization
+from enter_coloc.certificates import evaluate_locus_completeness
+from enter_coloc.disagreement import DisagreementPolicy, classify_mr_coloc_disagreement
+from enter_coloc.sensitivity_and_phenotype import PriorGridSpec, compute_prior_robustness_surface
 from enter_coloc.viz import render_locuscompare_html
 
 
@@ -382,10 +390,153 @@ def _cmd_plot(args: argparse.Namespace) -> int:
     return 0
 
 
+
+
+def _load_json_records(path_str: str) -> list[dict[str, Any]]:
+    p = Path(path_str)
+    if p.is_dir():
+        records: list[dict[str, Any]] = []
+        for jf in sorted(p.glob("*.json")):
+            obj = json.loads(jf.read_text(encoding="utf-8"))
+            if isinstance(obj, list):
+                records.extend(obj)
+            elif isinstance(obj, dict):
+                records.append(obj)
+        return records
+    obj = json.loads(p.read_text(encoding="utf-8"))
+    if isinstance(obj, list):
+        return obj
+    if isinstance(obj, dict):
+        return [obj]
+    raise ValueError(f"Expected JSON object or list in {path_str}.")
+
+
+def _cmd_audit_coverage(args: argparse.Namespace) -> int:
+    """COLOC-05: Audit dense locus completeness certificate from a locus JSON."""
+    payload = json.loads(Path(args.locus_json).read_text(encoding="utf-8"))
+    n_aligned = int(payload["n_aligned_variants"]) if "n_aligned_variants" in payload else len(payload["log_bf_trait1"])
+    n_ref = int(payload["n_reference_variants"]) if "n_reference_variants" in payload and payload["n_reference_variants"] is not None else n_aligned
+    n_gwas = int(payload["n_gwas_variants"]) if "n_gwas_variants" in payload and payload["n_gwas_variants"] is not None else n_aligned
+    n_qtl = int(payload["n_qtl_variants"]) if "n_qtl_variants" in payload and payload["n_qtl_variants"] is not None else n_aligned
+    n_shared = int(payload["n_shared_variants"]) if "n_shared_variants" in payload and payload["n_shared_variants"] is not None else n_aligned
+    n_ambig = int(payload["n_ambiguous_variants"]) if "n_ambiguous_variants" in payload and payload["n_ambiguous_variants"] is not None else 0
+    lead_cov = float(payload["lead_signal_coverage"]) if "lead_signal_coverage" in payload and payload["lead_signal_coverage"] is not None else 1.0
+    sel_status = str(payload["selection_filter_status"]) if "selection_filter_status" in payload and payload["selection_filter_status"] is not None else "FULL_SUMMARY"
+    pag_complete = bool(payload["pagination_complete"]) if "pagination_complete" in payload and payload["pagination_complete"] is not None else True
+
+    cert = evaluate_locus_completeness(
+        n_reference_variants=n_ref,
+        n_gwas_variants=n_gwas,
+        n_qtl_variants=n_qtl,
+        n_shared_variants=n_shared,
+        n_aligned_variants=n_aligned,
+        n_ambiguous_variants=n_ambig,
+        lead_signal_coverage=lead_cov,
+        selection_filter_status=sel_status,
+        pagination_complete=pag_complete,
+        min_aligned_variants=int(args.min_aligned),
+        min_reference_coverage=float(args.min_ref_coverage),
+        min_lead_signal_coverage=float(args.min_lead_coverage),
+    )
+    out = {
+        "schema_version": "ENTER-SIS-2.0",
+        "command": "audit-coverage",
+        "locus_id": str(payload["locus_id"]) if "locus_id" in payload else Path(args.locus_json).stem,
+        "certificate": cert.to_dict(),
+    }
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0 if cert.is_identifiable else 1
+
+
+def _cmd_audit_shared_signals(args: argparse.Namespace) -> int:
+    """COLOC-01..08: Run authoritative ENTER-SIS 2.0 colocalization analysis."""
+    payload = json.loads(Path(args.locus_json).read_text(encoding="utf-8"))
+    pol = ColocPolicy(
+        min_aligned_variants=int(args.min_aligned),
+        run_prior_sensitivity=not bool(args.no_sensitivity),
+    )
+    res = analyze_colocalization(
+        locus=payload,
+        model=str(args.model),
+        policy=pol,
+    )
+    print(json.dumps(res.to_dict(), indent=2, sort_keys=True))
+    return 0 if res.completeness_certificate.is_identifiable else 1
+
+
+def _cmd_compare_priors(args: argparse.Namespace) -> int:
+    """COLOC-07: Compute prior robustness surface across a locus JSON or directory of results."""
+    records = _load_json_records(args.results_path)
+    spec = PriorGridSpec(decision_threshold=float(args.threshold))
+    surfaces: list[dict[str, Any]] = []
+    any_failed = False
+    for idx, rec in enumerate(records):
+        locus_id = str(rec["locus_id"]) if "locus_id" in rec else f"record_{idx}"
+        lbf1 = np.asarray(rec["log_bf_trait1"], dtype=np.float64)
+        lbf2 = np.asarray(rec["log_bf_trait2"], dtype=np.float64)
+        vids = rec["variant_ids"] if "variant_ids" in rec else None
+        surf = compute_prior_robustness_surface(lbf1, lbf2, grid=spec, variant_ids=vids)
+        if surf.n_eligible_models == 0:
+            any_failed = True
+        surfaces.append({"locus_id": locus_id, "prior_robustness_surface": surf.to_dict()})
+    out = {
+        "schema_version": "ENTER-SIS-2.0",
+        "command": "compare-priors",
+        "n_records": len(surfaces),
+        "results": surfaces,
+    }
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0 if (len(surfaces) > 0 and not any_failed) else 1
+
+
+def _cmd_audit_disagreement(args: argparse.Namespace) -> int:
+    """COLOC-03: Classify MR-colocalization disagreements for a JSON record, list, or directory."""
+    records = _load_json_records(args.results_path)
+    pol = DisagreementPolicy(
+        pp34_min_support=float(args.pp34_min_support),
+        min_aligned_variants=int(args.min_aligned),
+    )
+    classified: list[dict[str, Any]] = []
+    counts: dict[str, int] = {}
+    for idx, rec in enumerate(records):
+        locus_id = str(rec["locus_id"]) if "locus_id" in rec else f"record_{idx}"
+        mr_p = float(rec["mr_p"]) if "mr_p" in rec and rec["mr_p"] is not None else None
+        mr_beta = float(rec["mr_beta"]) if "mr_beta" in rec and rec["mr_beta"] is not None else None
+        pp_h3 = float(rec["pp_h3"]) if "pp_h3" in rec and rec["pp_h3"] is not None else None
+        pp_h4 = float(rec["pp_h4"]) if "pp_h4" in rec and rec["pp_h4"] is not None else None
+        n_aligned = int(rec["n_aligned_variants"]) if "n_aligned_variants" in rec and rec["n_aligned_variants"] is not None else None
+        het = bool(rec["heterogeneous_signals"]) if "heterogeneous_signals" in rec and rec["heterogeneous_signals"] is not None else False
+        ident = bool(rec["model_identifiable"]) if "model_identifiable" in rec and rec["model_identifiable"] is not None else True
+
+        rep = classify_mr_coloc_disagreement(
+            mr_p=mr_p,
+            mr_beta=mr_beta,
+            pp_h3=pp_h3,
+            pp_h4=pp_h4,
+            n_aligned_variants=n_aligned,
+            heterogeneous_signals=het,
+            model_identifiable=ident,
+            policy=pol,
+        )
+        key = rep.relationship.value
+        counts[key] = (counts[key] + 1) if key in counts else 1
+        classified.append({"locus_id": locus_id, "disagreement": rep.to_dict()})
+
+    out = {
+        "schema_version": "ENTER-SIS-2.0",
+        "command": "audit-disagreement",
+        "n_records": len(classified),
+        "relationship_counts": counts,
+        "results": classified,
+    }
+    print(json.dumps(out, indent=2, sort_keys=True))
+    return 0
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="enter-coloc",
-        description="Enter-Coloc v2.0.0: Five-stage formally audited genomic colocalization engine.",
+        description="Enter-Coloc v3.0.0 (ENTER-SIS 2.0): Five-stage formally audited genomic colocalization engine.",
     )
     parser.add_argument("--version", action="version", version=f"enter-coloc {__version__}")
     sub = parser.add_subparsers(dest="command", required=True)
@@ -453,6 +604,31 @@ def build_parser() -> argparse.ArgumentParser:
     p_plot.add_argument("--locus-id", type=str, default="DEMO_LOCUS_01", help="Locus identifier.")
     p_plot.add_argument("--output", type=str, required=True, help="Output HTML file path.")
     p_plot.set_defaults(func=_cmd_plot)
+
+    p_cov = sub.add_parser("audit-coverage", help="Audit dense locus completeness certificate (COLOC-05).")
+    p_cov.add_argument("locus_json", type=str, help="Path to locus JSON file.")
+    p_cov.add_argument("--min-aligned", type=int, default=100, help="Minimum aligned variants required.")
+    p_cov.add_argument("--min-ref-coverage", type=float, default=0.50, help="Minimum reference coverage fraction.")
+    p_cov.add_argument("--min-lead-coverage", type=float, default=0.80, help="Minimum lead signal coverage fraction.")
+    p_cov.set_defaults(func=_cmd_audit_coverage)
+
+    p_shared = sub.add_parser("audit-shared-signals", help="Run ENTER-SIS 2.0 colocalization analysis (COLOC-01..08).")
+    p_shared.add_argument("locus_json", type=str, help="Path to locus JSON file.")
+    p_shared.add_argument("--model", type=str, default="abf", help="Colocalization model (abf, coloc_abf, exact_abf, multi_signal).")
+    p_shared.add_argument("--min-aligned", type=int, default=100, help="Minimum aligned variants required.")
+    p_shared.add_argument("--no-sensitivity", action="store_true", help="Disable prior robustness surface sweep.")
+    p_shared.set_defaults(func=_cmd_audit_shared_signals)
+
+    p_priors = sub.add_parser("compare-priors", help="Compute prior robustness sensitivity surface (COLOC-07).")
+    p_priors.add_argument("results_path", type=str, help="Path to locus JSON or directory of locus JSONs.")
+    p_priors.add_argument("--threshold", type=float, default=0.75, help="PP.H4 decision threshold.")
+    p_priors.set_defaults(func=_cmd_compare_priors)
+
+    p_dis = sub.add_parser("audit-disagreement", help="Classify MR-colocalization disagreements (COLOC-03).")
+    p_dis.add_argument("results_path", type=str, help="Path to JSON record, list, or directory of results.")
+    p_dis.add_argument("--pp34-min-support", type=float, default=0.50, help="Weak joint posterior guard threshold.")
+    p_dis.add_argument("--min-aligned", type=int, default=100, help="Minimum aligned variants required.")
+    p_dis.set_defaults(func=_cmd_audit_disagreement)
 
     return parser
 

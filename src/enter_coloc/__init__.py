@@ -1,4 +1,4 @@
-"""Enter-Coloc: Five-stage, GPU-accelerated, formally audited genomic colocalization engine (v2.0.0)."""
+"""Enter-Coloc: Five-stage, GPU-accelerated, formally audited genomic colocalization engine (v3.0.0 — ENTER-SIS 2.0)."""
 
 from enter_coloc._compat import (
     ENTER_CORE_VERSION,
@@ -307,3 +307,73 @@ from enter_coloc.multilocus import (
     orient_allele_sign_strict,
     track_signals_across_windows,
 )
+
+from enter_coloc.api_v3 import (
+    ColocBackendCertificate,
+    ColocEvidenceCeiling,
+    ColocalizationAnalysisResult,
+    ColocLocusInput,
+    ColocPolicy,
+    ExactABFResult,
+    PosteriorDecomposition,
+    analyze_colocalization,
+    compute_exact_coloc_abf_cancellation_free,
+)
+from enter_coloc.certificates import (
+    COLOCALIZATION_UNIDENTIFIABLE_DUE_TO_COVERAGE,
+    DenseLocusCompletenessCertificate,
+    MultiSignalColocExport,
+    SignalIdentificationStatus,
+    SignalPairEvidence,
+    build_signal_pair_evidence,
+    evaluate_locus_completeness,
+    export_multi_signal_evidence,
+)
+from enter_coloc.disagreement import (
+    DisagreementPolicy,
+    MRColocDisagreementReport,
+    MRColocRelationship,
+    classify_mr_coloc_disagreement,
+)
+from enter_coloc.sensitivity_and_phenotype import (
+    MolecularAttributionResult,
+    MolecularPhenotypeLevel,
+    MolecularPhenotypeNode,
+    PriorGridSpec,
+    PriorRobustnessSurface,
+    PriorTippingPoint,
+    compute_prior_robustness_surface,
+    resolve_molecular_phenotype_attribution,
+)
+
+__all__ += [
+    "COLOCALIZATION_UNIDENTIFIABLE_DUE_TO_COVERAGE",
+    "ColocBackendCertificate",
+    "ColocEvidenceCeiling",
+    "ColocalizationAnalysisResult",
+    "ColocLocusInput",
+    "ColocPolicy",
+    "DenseLocusCompletenessCertificate",
+    "DisagreementPolicy",
+    "ExactABFResult",
+    "MRColocDisagreementReport",
+    "MRColocRelationship",
+    "MolecularAttributionResult",
+    "MolecularPhenotypeLevel",
+    "MolecularPhenotypeNode",
+    "MultiSignalColocExport",
+    "PosteriorDecomposition",
+    "PriorGridSpec",
+    "PriorRobustnessSurface",
+    "PriorTippingPoint",
+    "SignalIdentificationStatus",
+    "SignalPairEvidence",
+    "analyze_colocalization",
+    "build_signal_pair_evidence",
+    "classify_mr_coloc_disagreement",
+    "compute_exact_coloc_abf_cancellation_free",
+    "compute_prior_robustness_surface",
+    "evaluate_locus_completeness",
+    "export_multi_signal_evidence",
+    "resolve_molecular_phenotype_attribution",
+]
